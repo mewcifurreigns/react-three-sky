@@ -31,4 +31,4 @@ jobs:
 
       - run: npm run ci
 
-      - run: npm publish
+      - run: npm stage publish
