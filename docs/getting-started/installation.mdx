@@ -1,0 +1,92 @@
+---
+title: Installation
+description: Packages, peer dependency versions and the WebGPU requirement.
+nav: 1
+---
+
+## Install
+
+```bash
+npm install react-three-sky @pmndrs/sky@~0.6.0 three@~0.186.1 \
+  @react-three/fiber@10.0.0-alpha.6 @react-three/tsl@10.0.0-alpha.6 react react-dom
+```
+
+`@react-three/drei` is optional; the examples use its `OrbitControls`.
+
+## Peer dependencies
+
+| Package              | Version              | Required?                                                          |
+| -------------------- | -------------------- | ------------------------------------------------------------------ |
+| `@pmndrs/sky`        | `>=0.6.0 <0.7.0`     | always: the sky core                                               |
+| `three`              | `>=0.186.0 <0.187.0` | always                                                             |
+| `@react-three/fiber` | `>=10.0.0-alpha.6`   | always: v10's `<Canvas>` renders with `WebGPURenderer`             |
+| `react`              | `>=19.0 <19.4`       | always: R3F v10's range                                            |
+| `@react-three/tsl`   | `>=10.0.0-alpha.6`   | only for `react-three-sky/effects` (`<SkyEffects>`, `<SkyClouds>`) |
+
+`@react-three/tsl` is marked optional. An app that only uses `<Sky>` and the
+helpers never imports it: the effects live in their own entry point.
+
+### Entry points
+
+| Entry                     | Exports                                                                                                                                       |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `react-three-sky`         | `Sky`, `SkySun`, `SkyMoon`, `SkyMoonlight`, `SkyAmbient`, `SkyStars`, `SkyGround`, `GroundedSkybox`, `SkyHelper`, `SkyMesh`, the hooks, types |
+| `react-three-sky/effects` | `SkyEffects`, `SkyClouds`, `CloudLayer`, `applyClouds`, `coverageToThreshold`, `CLOUD_DEFAULTS`, `CLOUD_BUILD_DEFAULTS`, types                |
+| `react-three-sky/editor`  | `SkyEditor`                                                                                                                                   |
+
+The package is ESM-only and side-effect free, so unused components are
+tree-shaken.
+
+### three 0.187
+
+Stay on three **0.186.x**. With 0.187 the `@pmndrs/sky` 0.6 core fails its
+shader warm-up (`compileAsync`) and the cube bake raises WebGPU validation
+errors, so the peer range stops below it. The range will widen with the
+`@pmndrs/sky` release that supports it.
+
+## WebGPU requirement
+
+`@pmndrs/sky` targets three's WebGPU renderer (`three/webgpu`). Its
+atmosphere integration uses TSL compute (the aerial-perspective LUT and the
+IBL prefilter) and TSL node materials throughout.
+
+- An R3F v10 `<Canvas>` creates and initialises a `WebGPURenderer` for you,
+  so there is no `await renderer.init()` to write. Import three classes from
+  `three/webgpu`, not `three`.
+- Browser support follows three's WebGPU support (Chromium-based browsers
+  today; check WebGPU status before shipping to Safari or Firefox).
+- three's WebGPU renderer can fall back to a WebGL2 backend. The sky still
+  draws there, but the aerial-perspective compute pass needs real WebGPU:
+  set `<Sky enableAerialPerspective={false}>` and use fog instead of haze if
+  you must support that fallback. The IBL then uses three's
+  `PMREMGenerator`, throttled, so reflections can lag the background
+  briefly (see [Baker: environment refresh](../reference/baker#environment-refresh)).
+
+## Post-processing libraries
+
+`postprocessing` and `@react-three/postprocessing` are built on
+`WebGLRenderer` and GLSL; R3F v10 only supports them on its `/legacy`
+(WebGL) canvas, where the sky cannot run. Use three's TSL effects instead
+(`three/addons/tsl/display/*`: bloom, FXAA, SMAA, GTAO, DOF, ...) through
+`<SkyEffects before after>`. See [Effects](../reference/effects).
+
+## Minimal setup
+
+```tsx
+import { Canvas } from '@react-three/fiber'
+import { Sky } from 'react-three-sky'
+
+export function App() {
+  return (
+    <Canvas camera={{ position: [0, 2, 8] }}>
+      <Sky />
+      <mesh position={[0, 1, 0]}>
+        <sphereGeometry />
+        <meshStandardMaterial metalness={1} roughness={0.1} />
+      </mesh>
+    </Canvas>
+  )
+}
+```
+
+Continue with [Your first sky](./your-first-sky).

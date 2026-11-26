@@ -1,0 +1,161 @@
+---
+title: Baker
+description: SkyAtmosphereBaker — the LUT pipeline, cube bake and IBL refresh underneath Sky, its dirty flags and listeners.
+nav: 207
+---
+
+`SkyAtmosphereBaker` is what the vanilla `Sky` constructs and drives. In React,
+`useSkyBaker()` returns it typed. Reach for it when you need what `<Sky>`
+doesn't expose: LUT textures, camera-frame readback, listeners, or a custom
+shader that samples the atmosphere.
+
+```tsx
+const baker = useSkyBaker()
+```
+
+## Architecture
+
+A split-scene, bake-first design. The baker owns a private sky scene with one
+`SkyAtmosphereMesh`, three LUTs (Transmittance → MultiScatter → Sky-View, see
+[LUTs](./luts)), a cube render target and camera, and the IBL prefilter;
+optionally (on by default) the aerial-perspective 3D volume too.
+
+`baker.update()` (called by `sky.update()`, called by `<Sky>`) cascades dirty
+flags and re-runs only the stages whose inputs changed. Your scene consumes
+`baker.environmentTexture` (IBL) and `baker.texture` (background).
+
+## Getters
+
+| Getter                                                                             | Returns                                                                        |
+| ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `.texture`                                                                         | The raw cube.                                                                  |
+| `.environmentTexture`                                                              | The PMREM-filtered cube.                                                       |
+| `.aerialPerspectiveTexture`                                                        | The 3D AP LUT, or `null`.                                                      |
+| `.cameraPositionKm`                                                                | Camera position in the LUT's km frame (planet-relative in planet mode).        |
+| `.cameraAltitudeM`                                                                 | Camera altitude above the ground shell, metres.                                |
+| `.cameraUp`                                                                        | Local up: `+Y` on flat ground, radial in planet mode.                          |
+| `.sky`                                                                             | The `SkyAtmosphereMesh` (its uniforms: `sunDirection`, `luminanceScale`, ...). |
+| `.atmosphereParams`                                                                | The resolved `AtmosphereParams`.                                               |
+| `.transmittanceLUT` / `.multiScatterLUT` / `.skyViewLUT` / `.aerialPerspectiveLUT` | The LUT instances.                                                             |
+
+## Dirty-flag semantics
+
+| Flag          | Set by                                                                                                                                                                                          | Re-runs              |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- |
+| `atmosDirty`  | an atmosphere change that changed a value (`preset`, `atmosphere`, `turbidity`, `groundAlbedo`, `multiScatteringFactor`)                                                                        | every LUT, cube, IBL |
+| `sunDirty`    | a sun move that changed elevation or azimuth (`timeOfDay`, `latitude`, `dayOfYear`, `sunDirection`, `north`)                                                                                    | Sky-View, cube, IBL  |
+| `cubeDirty`   | the two above; `grade`, `sunColor`, `skyLuminanceFactor`, `mirrorBelowHorizon`, `exposure`; a display-scale change; an altitude move above 100 m (or 2 % of the altitude); a local-zenith drift | cube, IBL            |
+| `cameraDirty` | an altitude move above 1 m (or 0.5 %), or a local sun-zenith change                                                                                                                             | Sky-View             |
+
+The camera thresholds compare against the state at the last Sky-View render
+or cube bake, not the previous frame, so slow drift still re-bakes
+eventually. The zenith drift only happens in planet mode. `update()` is a
+no-op when nothing is dirty, which is why it runs every frame: most frames it
+is a height comparison.
+
+`updateAerialPerspective()` is not part of this system. The AP froxels are
+camera-relative, so it runs every frame they are used; `<Sky>` calls it while
+haze or clouds are mounted. About 1 ms on a mid-range GPU.
+
+### Renderer state
+
+`update()` leaves the renderer as it found it, so it is safe in the middle of
+your own frame, even with an MRT active from a G-buffer pass: internal draws
+run with the MRT cleared, and your MRT, render target, active cube face and
+mip level are restored afterwards, also when a draw throws (the baker then
+stays dirty and retries). An idle `update()` touches no renderer state.
+
+## Environment refresh
+
+The IBL is the cube prefiltered into one level per roughness. Choose how with
+`<Sky pmrem>`:
+
+### `generator: 'sky'` (default)
+
+On the WebGPU backend the baker re-filters the IBL with its own compute
+prefilter on every sky change, in one compute pass instead of three's six
+render passes per level. A moving sun updates reflections in the same frame
+as the background: about 1 ms instead of 3.3 ms on three r186 (256 cube,
+Apple M-series). On r186 the PMREM is a CubeUV atlas with each level filtered
+at the roughness three's sampler reads it at, which is closer to true GGX than
+three's own generator, so mid and high roughness reflections look slightly
+different from `generator: 'three'` (softer horizons). `quality: 'fast'` uses
+fewer samples on the sharpest level.
+
+```tsx
+<Sky />                              // generator 'sky', quality 'three'
+<Sky pmrem={{ quality: 'fast' }} />
+```
+
+Measured with the sun moving every frame: `sky.update()` about 1.0–1.1 ms
+mean, 2.2 ms at most, and the IBL always matches the sky. On the WebGL
+backend (no compute) it falls back to three's generator.
+
+### `generator: 'three'`
+
+three's `PMREMGenerator`, throttled and time-sliced:
+
+- **throttled:** while the sky keeps changing, a refresh starts at most every
+  `minInterval` ms (default 250); once changes stop, the final state is
+  refreshed on the next frame;
+- **time-sliced** (r186): `levelsPerFrame` roughness levels per frame (default
+  1. into a scratch target, copied when complete;
+- the **first** environment bakes synchronously, so frame one has IBL.
+
+```tsx
+<Sky pmrem={{ generator: 'three', minInterval: 250, levelsPerFrame: 1 }} />
+<Sky pmrem={{ generator: 'three', minInterval: 0, levelsPerFrame: Infinity }} /> // whole bake per change
+```
+
+The defaults cost about 1 ms mean per update with a moving sun, but the IBL
+lags the background by up to `minInterval` plus about ten frames.
+`useSky().flushEnvironment()` finishes a pending refresh now.
+
+| `pmrem` option   | Default   | Notes                                                                                                                          |
+| ---------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `generator`      | `'sky'`   | `'sky'` (compute, WebGPU) or `'three'`. `'sky'` falls back to `'three'` on WebGL, a non-power-of-two cube or a failed compile. |
+| `quality`        | `'three'` | `'sky'` only: `'fast'` takes 96 samples on the sharpest level.                                                                 |
+| `minInterval`    | `250`     | `'three'` only: ms between refreshes while the sky changes.                                                                    |
+| `levelsPerFrame` | `1`       | `'three'` only, r186: `Infinity` bakes it whole.                                                                               |
+
+`pmrem` is a construction prop, compared by value.
+
+## Sun and camera
+
+`baker.setSun({ elevation, azimuth })` takes three's spherical azimuth
+(counter-clockwise from +Z seen from above), not a compass azimuth;
+`<Sky sunDirection={{ ..., raw: true }}>` passes it through unchanged. A call
+with unchanged values returns early.
+
+`baker.setCamera(camera, { planetCenter })`, called through `sky.update`,
+feeds the camera into the Sky-View LUT and the AP volume. On flat ground the
+view height is `bottomRadius + y · 0.001` km; with `planetCenter`, the radial
+distance, with radial up (see [Planet scale](../guides/planet-scale)).
+
+## Listeners
+
+| Method                    | Fires                                                         | Hook                  |
+| ------------------------- | ------------------------------------------------------------- | --------------------- |
+| `addSunListener(fn)`      | after every sun move, with the Y-up sun vector (by reference) | `useSunListener`      |
+| `addBakeListener(fn)`     | after every update that re-baked the cube                     | `useBakeListener`     |
+| `addSunColorListener(fn)` | on every sun-colour change, with the linear colour            | —                     |
+| `addGradeListener(fn)`    | on grade assignments and edits                                | `<Sky onGradeChange>` |
+
+Each returns an unsubscribe function; the hooks unsubscribe on unmount.
+
+## Display scale and grades
+
+A grade's added light (night fill, a gradient's `replace`) is multiplied by
+`baker.sky.displayScale`, which must equal `1 / toneMappingExposure` (`1`
+under `NoToneMapping`) so authored colours reach the screen as authored.
+`sky.update()` keeps it in sync and re-bakes the cube when it changes.
+
+## Mesh access
+
+`baker.createSkyMesh({ scale, showSunDisc })` returns a `Mesh` sharing the
+baker's geometry and material, for a live sky in your scene. Use
+[`<SkyMesh>`](./components#skymesh), which also keeps it centred on the camera
+and releases its sun disc.
+
+`baker.markCubeDirty()` forces a cube and IBL re-bake without touching the
+LUTs, after you changed a sky-mesh uniform directly.

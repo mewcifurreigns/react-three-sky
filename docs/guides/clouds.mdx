@@ -1,0 +1,186 @@
+---
+title: Volumetric clouds
+description: A raymarched cloud layer lit by the sky's sun, skylight and atmosphere, from the ground, inside the layer, above it and from orbit.
+nav: 101
+---
+
+`<SkyClouds>` adds one layer of raymarched cumulus between `bottom` and
+`top`. The clouds are lit by the same sun, sun colour, atmospheric
+transmittance and skylight as the sky, and fade into it with the same aerial
+perspective as your geometry: they turn orange at sunset, go dark when the sun
+sets, thin into haze at the horizon, and are shadowed by the planet at dusk.
+
+```tsx
+import { Sky, SkySun } from 'react-three-sky'
+import { SkyClouds, SkyEffects } from 'react-three-sky/effects'
+
+<Canvas camera={{ position: [0, 2, 10], far: 200000 }}>
+  <Sky timeOfDay={16}>
+    <SkySun />
+    <SkyClouds coverage={0.4} bottom={1500} top={4000} wind={[10, 2]} />
+    <SkyEffects />
+  </Sky>
+</Canvas>
+```
+
+`<SkyClouds>` describes the layer; `<SkyEffects>` renders it, after haze and
+fog, so both go inside the same `<Sky>`. Without `<SkyEffects>` nothing is
+drawn. Haze can be on or off; the clouds carry their own aerial perspective
+either way.
+
+Give the camera a far plane of at least a few tens of kilometres: the layer
+is marched out to `maxDistance` (120 km), but geometry depth still clips at
+`camera.far`.
+
+## Views
+
+The layer is a spherical shell around the planet, at constant altitude above
+the same sphere the atmosphere uses. One code path covers every view the sky
+supports:
+
+| View             | Setup                                                                   |
+| ---------------- | ----------------------------------------------------------------------- |
+| From the ground  | the default; the shell curves away at the horizon                       |
+| Inside the layer | camera between `bottom` and `top`: the march starts at the camera       |
+| Above the clouds | camera above `top`, flat ground or planet mode                          |
+| From orbit       | `<Sky planetCenter>`; the layer wraps the planet, lit by the terminator |
+
+On flat ground the coverage pattern is anchored to world X/Z, so it stays put
+as the camera moves; in planet mode it is anchored to the sphere. Ground-level
+scenes need nothing else. For high and orbital views see
+[Planet scale](./planet-scale).
+
+## Shaping the clouds
+
+Every shape and lighting prop is a uniform: change it every frame if you
+like, nothing recompiles.
+
+| Prop              | Default         | Effect                                                                                    |
+| ----------------- | --------------- | ----------------------------------------------------------------------------------------- |
+| `coverage`        | `0.4`           | Approximate fraction of the sky covered, `0..1`. `0` clear, about `0.9` overcast.         |
+| `density`         | `0.04`          | Extinction per metre at full density. Higher is thicker, darker cloud with sharper edges. |
+| `bottom` / `top`  | `1500` / `4000` | Layer altitudes in metres above the ground.                                               |
+| `shapeScale`      | `4500`          | Size of the main billows: metres per tile of the shape noise.                             |
+| `detailScale`     | `700`           | Size of the edge erosion: metres per tile of the detail noise.                            |
+| `detail`          | `0.35`          | How much the detail noise erodes edges into wisps, `0..1`.                                |
+| `weatherScale`    | `30000`         | Size of the cloudy and clear patches: metres per tile of the coverage noise.              |
+| `weatherContrast` | `1.2`           | How strongly coverage varies between patches; `0` is uniform coverage.                    |
+| `wind`            | `[8, 3]`        | Wind in m/s along world X and Z.                                                          |
+| `evolution`       | `0.8`           | Upward drift of the noise in m/s: the shapes slowly change.                               |
+| `maxDistance`     | `120000`        | Longest stretch of cloud marched along a view ray, metres.                                |
+
+`coverage` is calibrated: it is the measured fraction of vertical columns
+whose optical depth exceeds 0.5 with the default shape settings, mapped to the
+shader's density threshold by `coverageToThreshold` (exported). Changing
+`shapeScale`, `detail` or `weatherContrast` shifts it a little.
+
+Some looks:
+
+```tsx
+<SkyClouds coverage={0.25} />                                       // fair-weather cumulus
+<SkyClouds coverage={0.9} density={0.06} />                         // overcast
+<SkyClouds coverage={0.6} bottom={800} top={6500} density={0.06} /> // towering, low bases
+<SkyClouds coverage={0.25} bottom={6000} top={7500} density={0.015}
+           detail={0.7} shapeScale={9000} />                        // thin high wisps
+```
+
+## Lighting
+
+| Prop                   | Default | Effect                                                                        |
+| ---------------------- | ------- | ----------------------------------------------------------------------------- |
+| `forwardScattering`    | `0.75`  | Henyey-Greenstein g of the forward lobe: the silver lining toward the sun.    |
+| `backScattering`       | `-0.25` | g of the back lobe (negative).                                                |
+| `backScatteringWeight` | `0.3`   | Weight of the back lobe, `0..1`.                                              |
+| `multipleScattering`   | `0.5`   | In-cloud multiple scattering, `0..1`: brightens cores and the shadowed sides. |
+| `sunIntensity`         | `1`     | Sunlight multiplier.                                                          |
+| `ambientIntensity`     | `1`     | Skylight multiplier.                                                          |
+
+The rest comes from the sky, so it needs no props:
+
+- **Sun.** Each sample is lit with the sun's colour at that point: the sky's
+  transmittance LUT from the sample toward the sun (so light reddens through
+  the low atmosphere at sunset) and zero once the planet hides the sun.
+  Self-shadowing marches `lightSteps` samples toward the sun.
+- **Skylight.** The sky cube sampled in five directions over the upper
+  hemisphere (the zenith, two at about 34° and two at about 10°, equal
+  weights), and once toward the ground. Height in the cloud mixes them, so
+  tops take the open sky and bases a darker blend that includes the ground.
+- **Scale.** Everything is computed for unit sun illuminance and multiplied
+  by the sky's `exposure` and `sunColor`, like the sky itself, so the clouds
+  follow `exposure` without retuning.
+- **Atmosphere in front.** Between the camera and the cloud, the clouds take
+  the sky's aerial-perspective volume at their opacity-weighted depth, with
+  `hazeStrength` and `apDistanceScale`. Beyond the volume's range, or from
+  altitude (the `hazeAltitudeBlend` window), they use the transmittance LUT.
+
+## Quality and cost
+
+Four props are compiled into the effect; changing one rebuilds it.
+
+| Prop         | Default | Effect                                                                                        |
+| ------------ | ------- | --------------------------------------------------------------------------------------------- |
+| `steps`      | `64`    | Samples per view ray through the layer.                                                       |
+| `lightSteps` | `6`     | Samples per light ray (self-shadowing).                                                       |
+| `resolution` | `0.5`   | March resolution relative to the drawing buffer.                                              |
+| `temporal`   | `true`  | Accumulate jittered frames with reprojection. Off renders each frame alone: needs more steps. |
+
+How a frame renders:
+
+1. **March.** At `resolution`, each pixel's ray is clipped to the shell and to
+   the scene depth, jittered per pixel and per frame, and marched with
+   energy-conserving integration into a half-float target (in-scattered light
+   premultiplied, transmittance in alpha). Distant samples fade their billows
+   to the same noise at eight times the scale, so the layer keeps its
+   structure toward the horizon instead of turning into a uniform overcast.
+2. **Resolve.** With `temporal`, the new frame is blended with the
+   reprojected history (90 % history), clamped to the new frame's
+   neighbourhood so moving clouds don't ghost.
+3. **Composite.** At full resolution, over the scene: geometry that stands in
+   front of the layer occludes it (an analytic test against where the ray
+   enters the layer, so silhouettes stay sharp at any `resolution`).
+
+The noise volumes (64³ Perlin-Worley shape, 32³ Worley detail, both tileable)
+are generated on the CPU the first time a layer mounts, in time slices of a
+few milliseconds, and shared by every layer. The clouds fade in about a second
+after the first mount without blocking a frame.
+
+The clouds move with the wind, so they keep the canvas rendering every frame,
+also with `frameloop="demand"`.
+
+## Using the layer directly
+
+`ref` gives you the `CloudLayer`: its uniforms (`layer.coverage.value`, ...)
+and `set(options)`, for driving the clouds from your own loop without
+re-rendering React:
+
+```tsx
+const clouds = useRef<CloudLayer>(null)
+useFrame((_, dt) => {
+  clouds.current?.set({ coverage: 0.3 + 0.2 * Math.sin(performance.now() / 20000) })
+})
+<SkyClouds ref={clouds} />
+```
+
+Values set this way hold until a live prop of `<SkyClouds>` changes, which
+re-applies all of its props. For a pipeline
+written by hand, `applyClouds(color, { sky, scenePass, layer })` returns the
+composited node; put it after `applyHaze` / `applyFog` and keep the AP volume
+refreshed (`<Sky>` does that while a `<SkyClouds>` is mounted). See the
+[Clouds API](../reference/clouds).
+
+## Current limits
+
+Stage 1 renders the clouds as seen. Not yet:
+
+- they don't cast shadows on the ground or into the light shafts;
+- they are not in the sky cube, so reflections and environment lighting
+  don't show them;
+- the AP in-scatter on clouds isn't run through the sky's [grade](./sky-grades)
+  (the grade reaches them through the skylight); with no grade set, clouds
+  and haze match exactly;
+- the AP volume is built for the camera `<Sky>` updates from, so leave
+  `<Sky camera>` unset (or set to the canvas camera) when using clouds;
+- one layer per sky.
+
+[How the clouds follow Hillaire 2020](./physical-model#the-clouds) explains
+the model in detail.

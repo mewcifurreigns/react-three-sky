@@ -1,0 +1,216 @@
+---
+title: Night sky
+description: Pixel-sharp stars and a Milky Way that rise with the real sky and fade in through twilight, a phase-lit moon, and artistic night lighting.
+nav: 103
+---
+
+```tsx
+import { Sky, SkyStars } from 'react-three-sky'
+
+<Sky timeOfDay={21.25} dayOfYear={196} latitude={38}>
+  <SkyStars />
+</Sky>
+```
+
+That is the whole setup. The stars and the Milky Way appear on their own as
+the sun goes down and leave again at dawn: there is no day/night switch to
+manage. Unmounting `<SkyStars>` hides both.
+
+## What you get
+
+The night sky is split by frequency, because a point of light and a diffuse
+glow need opposite treatment:
+
+- **Stars** are sprites in your scene. Each is a small energy-normalised
+  Gaussian, so it stays sharp at any resolution, doesn't shimmer as the camera
+  turns, and faint stars are faint rather than tiny. About 9,000 stars (what
+  the eye sees on a dark night), the brightest at their real positions.
+- **The Milky Way** is a low-resolution glow map sampled by the sky shader
+  and baked into the sky cube, so it shows in the background, in reflections
+  and, faintly, in the environment lighting.
+
+Stars are **not** in the cube: at cube resolution a star smears into a blob
+several pixels wide.
+
+## Driven by the sky's time and place
+
+Both layers are oriented from the same inputs as the sun (`timeOfDay`,
+`dayOfYear`, `latitude`, `north`) using local sidereal time from the same
+solar model, so the stars stay registered to the sunset:
+
+```tsx
+<Sky timeOfDay={23} latitude={-33.9} north={25}>
+  <SkyStars />
+</Sky>
+```
+
+`sunDirection` moves only the sun; the stars keep following the time and
+place. Both layers are dimmed and reddened toward the horizon by atmospheric
+transmittance, hidden below the planet's horizon and depth-tested against
+your geometry, so they set behind terrain. The sprites are additive and
+transparent, so they draw over the sky whether it is the background cube or
+a live `<SkyMesh>`.
+
+## Twilight
+
+A fixed exposure has no eye adaptation, so the twilight sky renders darker
+than it looks and anything added on top would show far too early. Each star,
+and each pixel of the Milky Way, is compared with the sky directly behind it
+and faded in over a few stops as that sky darkens: bright stars first, the
+dark side of the sky before the twilight side, the Milky Way last.
+`contrast` and `milkyWayContrast` move that point; higher values hold them
+back until later.
+
+## SkyStars props
+
+Every prop is live. `count`, `seed` and `catalog` rebuild the star buffers in
+place when they change.
+
+| Prop                | Default | Effect                                                                                      |
+| ------------------- | ------- | ------------------------------------------------------------------------------------------- |
+| `intensity`         | `1`     | Star brightness.                                                                            |
+| `size`              | `0.7`   | Star spot σ in CSS pixels (≈1.6 px wide at half maximum). Bright stars grow on top of this. |
+| `magnitudeContrast` | `0.75`  | `1` keeps true brightness ratios between magnitudes; lower compresses them.                 |
+| `contrast`          | `40`    | Star : sky ratio at the middle of the twilight fade.                                        |
+| `twinkle`           | `0.25`  | Scintillation depth, stronger toward the horizon.                                           |
+| `count`             | `9000`  | Procedural stars (the named bright stars are extra).                                        |
+| `seed`              | —       | Procedural field seed.                                                                      |
+| `catalog`           | —       | Your own `StarCatalog` instead of the procedural one.                                       |
+| `milkyWay`          | `0.25`  | Milky Way intensity; `0` hides it.                                                          |
+| `milkyWayContrast`  | `20`    | Glow : sky ratio at the middle of its twilight fade.                                        |
+| `milkyWayTexture`   | —       | Your own all-sky map instead of the procedural one; it stays yours to dispose.              |
+| `ref`               |         | The `SkyNight` controller.                                                                  |
+
+### Your own Milky Way or catalog
+
+`milkyWayTexture` takes an equirectangular map in **galactic** coordinates:
+galactic centre at `u = 0.5`, longitude increasing with `u`, latitude from
+−90° at `v = 0` to +90° at `v = 1`, linear colour. Most published all-sky maps
+(Gaia, for example) come in this layout; check the licence before shipping
+one. `generateMilkyWayTexture({ width })` from `@pmndrs/sky` regenerates the
+procedural map at another resolution.
+
+```tsx
+const milkyWay = useLoader(EXRLoader, '/gaia.exr')
+<SkyStars milkyWayTexture={milkyWay} />
+```
+
+`catalog` takes `{ directions, magnitudes, tones, count }`: unit
+**equatorial** direction vectors (`x = cos δ cos α`, `y = sin δ`,
+`z = cos δ sin α`), visual magnitudes, and a 0 (warm) to 1 (hot) colour per
+star. `generateStarCatalog()` shows the expected shape.
+
+### Astronomy helpers
+
+The solar model is exported from `@pmndrs/sky`:
+`solarPosition({ timeOfDay, dayOfYear, latitude })` gives the sun's
+`{ elevation, azimuth }` (degrees, azimuth clockwise from north),
+`solarEquatorial({ timeOfDay, dayOfYear })` its right ascension and
+declination (radians), and `localSiderealTime({ timeOfDay, dayOfYear })` the
+right ascension on the meridian (radians). All take local solar hours.
+
+## Visible moon
+
+```tsx
+import { SkyMoon } from 'react-three-sky'
+
+<SkyMoon phase={0.5} intensity={0.15} discIntensity={2} />
+<SkyMoon phase={0.75} direction={{ elevation: 30, azimuth: 120 }} />
+```
+
+A moonlight `DirectionalLight` and an emissive disc parented to it. The disc
+renders at screen resolution, outside the cube bake, with atmospheric tint,
+planet-horizon clipping and terrain occlusion. It lights the scene, not the
+atmosphere.
+
+Without `direction` the moon is placed from the sun and the lunar `phase`
+(0 = new moon at the sun, 0.5 = full moon opposite it). `direction` places it
+by compass (clockwise from the sky's `north`); it turns with `north`, and
+removing the prop returns it to following the sun. The light fades out
+between 0° and −2° of moon elevation.
+
+- `phaseLighting` (default `false`) masks waxing and waning crescents, scales
+  the light by the squared illuminated fraction, and sets the light with its
+  disc at the camera's local planet horizon.
+- `daylightFade` (default `true`) adapts the disc to the local sky: it keeps
+  the sky colour in front of its surface, drops the night radiance boost
+  through dawn, and fades in bright haze. A daytime moon can stay visible;
+  there is no clock-hour cutoff. `false` gives a deliberately glowing disc.
+- `showDisc={false}` hides the disc and keeps the light. Disc brightness
+  (`discIntensity`) and light intensity are separate.
+
+The moon can be visible by day, especially near quarter phase, as in
+reality. The automatic orbit is a phase-based approximation, not a lunar
+ephemeris: date and latitude follow the solar model, you author the phase.
+
+## Lighting the night
+
+The physical night is close to black, and the moon barely changes that (full
+moonlight is about 400,000× dimmer than the sun, and not blue: "blue
+moonlight" is the eye's rod vision). Film and games light night scenes blue
+anyway. `<SkyMoonlight>` does that in one component:
+
+```tsx
+const area = useRef<Group>(null)
+
+<Canvas renderer={{ shadows: true }}>
+  <Sky timeOfDay={22.5}>
+    <SkyMoonlight phase={0.25} intensity={1.5} shadowFit={area} />
+    <SkyStars />
+  </Sky>
+  <group ref={area}>{/* the landscape near the camera */}</group>
+</Canvas>
+```
+
+It owns a shadow-casting moon light and its disc, a hemisphere fill and a
+temporary blue night grade, all fading in over sun elevations −8° to 0°. The
+grade reaches reflections and the IBL through the cube bake. Star visibility
+follows the graded sky, so faint stars emerge as the fill fades.
+
+| Prop               | Default | Effect                                                                    |
+| ------------------ | ------- | ------------------------------------------------------------------------- |
+| `intensity`        | `1`     | Overall light and fill strength; disc radiance stays independent.         |
+| `moonIntensity`    | `1.2`   | Directional light at full moon and full night.                            |
+| `ambientIntensity` | `0.65`  | Hemisphere fill at full moon.                                             |
+| `moonlessFloor`    | `0.15`  | Fraction of the fill kept with no visible moon, so shadows stay readable. |
+| `skyBrightness`    | `1`     | Night sky fill.                                                           |
+| `skyFill`          | `true`  | Install the night grade while mounted. _Construction_.                    |
+
+The moon props of `<SkyMoon>` apply too (`phase`, `direction`, `color`,
+`showDisc`, `discIntensity` default `3`, `castShadow` default `true`,
+`shadow`, `shadowFit`, ...). Light strength follows the **square of the
+illuminated fraction**: full = 1, quarter = 0.25, new = 0. Direct moonlight
+turns off when the moon sets; the floor remains.
+
+With `skyFill` the helper replaces the sky's grade while mounted and restores
+the previous one on unmount, so don't combine it with `<Sky grade>`; pass
+`skyFill={false}` to keep your own grade. Fit `shadowFit` around the
+foreground that needs shadows, not a giant ground or sky mesh; the fit follows
+the moon.
+
+For separate artistic controls, combine the pieces yourself:
+
+```tsx
+<Sky timeOfDay={22} grade="blue-night">
+  <SkyAmbient intensity={1.2} nightBelow={-8} dayAbove={2} />
+  <SkyMoon />
+  <SkyStars />
+</Sky>
+```
+
+Stars and the Milky Way fade against the sky behind them, so a filled sky
+keeps the brightest stars and holds back the faint ones, as a real moonlit
+sky does. See [Sky grades: ambient light](./sky-grades#ambient-light).
+
+## Cost
+
+Per frame over the plain cube background (M5 Pro):
+
+|                              | 1920×1080 | 3840×2160    |
+| ---------------------------- | --------- | ------------ |
+| Stars + Milky Way (9k stars) | ~0.01 ms  | ~0.05–0.2 ms |
+| 50k stars                    | ~0.05 ms  | ~0.05 ms     |
+| Daytime (stars invisible)    | ~0        | ~0           |
+
+The Milky Way lives in the cube, so it costs only when the cube re-bakes,
+which a moving sun does anyway.

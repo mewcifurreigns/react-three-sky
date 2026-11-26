@@ -1,0 +1,100 @@
+---
+title: Introduction
+description: A physically based WebGPU sky, image-based lighting, atmosphere and volumetric clouds for React Three Fiber.
+nav: 0
+---
+
+`react-three-sky` is the React Three Fiber layer over
+[`@pmndrs/sky`](https://github.com/pmndrs/sky): a physically based sky,
+lighting and atmosphere system for three.js on the WebGPU renderer. You put a
+`<Sky>` in your `<Canvas>` and get `scene.background` and `scene.environment`
+(image-based lighting) from one component. From there it scales up to
+aerial-perspective haze, light shafts, height fog, a night sky, art-directed
+sky grades, planet-scale (ground-to-orbit) rendering and volumetric clouds.
+
+```tsx
+import { Canvas } from '@react-three/fiber'
+import { OrbitControls } from '@react-three/drei'
+import { Sky, SkySun, SkyStars } from 'react-three-sky'
+import { SkyClouds, SkyEffects } from 'react-three-sky/effects'
+
+export function App() {
+  return (
+    <Canvas renderer={{ shadows: true }} camera={{ position: [8, 3, 10], far: 200000 }}>
+      <Sky timeOfDay={17.5} latitude={37.7}>
+        <SkySun />
+        <SkyStars />
+        <SkyClouds coverage={0.4} />
+        <SkyEffects haze={{ shadows: true }} />
+      </Sky>
+      <Mountains />
+      <OrbitControls />
+    </Canvas>
+  )
+}
+```
+
+The atmosphere is the `@pmndrs/sky` core, used as a dependency rather than
+copied. It builds on Sébastien Hillaire's
+[_A Scalable and Production Ready Sky and Atmosphere Rendering Technique_](https://sebh.github.io/publications/egsr2020.pdf)
+(EGSR 2020). This package adds the React layer: components that own each
+vanilla object's lifecycle, map props onto its setters, run it in R3F's frame
+loop and render pipeline, and a volumetric cloud layer built on the same
+atmosphere model.
+
+## Why
+
+Most three.js skies are either a static HDRI (no time of day, no response to
+camera altitude) or a cheap analytic gradient (Preetham-style: flat, no
+aerial perspective). `@pmndrs/sky` bakes the real multiple-scattering
+atmosphere integral into a few small lookup textures (LUTs), only when the
+sun or atmosphere changes. That gives you:
+
+- A physically plausible sky that responds to time of day, latitude, date
+  and camera altitude, including views from space.
+- Aerial-perspective haze: distant geometry desaturates and turns blue with
+  distance, from the same LUTs as the sky.
+- Planet-scale support: fly from the ground to orbit with one continuous
+  atmosphere model, no seam between two sky implementations.
+- A tiny per-frame cost. The expensive integration re-runs only when its
+  inputs change; a typical frame is a few LUT samples plus, with haze, one
+  32×32×32 compute pass.
+
+## What you get
+
+| Feature                            | Component / entry                               | Guide                                                |
+| ---------------------------------- | ----------------------------------------------- | ---------------------------------------------------- |
+| Sky, background and IBL            | `<Sky>`                                         | [Your first sky](./your-first-sky)                   |
+| Sun light with shadows             | `<SkySun>`                                      | [Components](../reference/components#skysun)         |
+| Aerial-perspective haze and shafts | `<SkyEffects haze>` (`react-three-sky/effects`) | [Haze](../guides/haze)                               |
+| Sky-coloured height fog            | `<SkyEffects fog>`                              | [Haze: height fog](../guides/haze#height-fog)        |
+| Volumetric clouds                  | `<SkyClouds>` (`react-three-sky/effects`)       | [Clouds](../guides/clouds)                           |
+| Stars and the Milky Way            | `<SkyStars>`                                    | [Night sky](../guides/night-sky)                     |
+| Moon and artistic night lighting   | `<SkyMoon>`, `<SkyMoonlight>`, `<SkyAmbient>`   | [Night sky](../guides/night-sky#lighting-the-night)  |
+| Art-directed sky grades            | `<Sky grade>`                                   | [Sky grades](../guides/sky-grades)                   |
+| Grade and atmosphere editor        | `<SkyEditor>` (`react-three-sky/editor`)        | [Embedded Sky Editor](../guides/sky-editor)          |
+| Ground, projected skybox, live sky | `<SkyGround>`, `<GroundedSkybox>`, `<SkyMesh>`  | [Components](../reference/components)                |
+| Ground to orbit                    | `<Sky planetCenter>`                            | [Planet scale](../guides/planet-scale)               |
+| Presets and every Hillaire knob    | `<Sky preset atmosphere turbidity …>`           | [Tuning the atmosphere](../guides/tuning-atmosphere) |
+| The vanilla instance, baker, LUTs  | `useSky()`, `useSkyBaker()`                     | [Vanilla access](../reference/vanilla)               |
+
+Everything is typed. Props compare by value, so inline objects
+(`atmosphere={{ miePhaseG: 0.7 }}`) never re-bake the sky on re-render, and
+everything is safe under `StrictMode`.
+
+## Requirements
+
+The sky runs on three's **WebGPU renderer**, which is what an R3F v10
+`<Canvas>` creates. It does not run on `WebGLRenderer`, so
+`@react-three/postprocessing` (WebGL) can't be used with it; post-processing
+goes through three's `RenderPipeline` and TSL nodes instead, which is what
+`<SkyEffects>` wraps. See [Installation](./installation).
+
+## Status
+
+The sky, haze with light shafts, height fog, planet-scale rendering, the
+night sky, sky grades, the editor and volumetric clouds all work today.
+Clouds are at stage 1: they don't yet cast shadows on the ground or appear in
+reflections. See [Clouds: current limits](../guides/clouds#current-limits).
+
+Browse every component live in the [Storybook](./storybook-and-examples).

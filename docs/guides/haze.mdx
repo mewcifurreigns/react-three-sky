@@ -1,0 +1,363 @@
+---
+title: Aerial-perspective haze
+description: Haze on distant geometry, the AP LUT and raymarch policies, light shafts, slice refinement, debugging, and sky-coloured height fog for tight budgets.
+nav: 100
+---
+
+Aerial-perspective ("AP") haze is what makes distant geometry desaturate and
+shift blue with distance, the way a real atmosphere does. It is a
+post-process on your scene's geometry: the sky background already contains
+the atmosphere (the Sky-View LUT), haze applies the same atmosphere to
+_surfaces_ under it.
+
+For a cheaper look with no per-frame LUT, see [Height fog](#height-fog) at the
+end of this page.
+
+## Enabling it
+
+```tsx
+import { Sky, SkySun } from 'react-three-sky'
+import { SkyEffects } from 'react-three-sky/effects'
+
+<Sky timeOfDay={16} hazeStrength={1} hazePolicy="auto">
+  <SkySun />
+  <SkyEffects />
+</Sky>
+```
+
+That is the whole setup. `<SkyEffects>` takes the canvas's render pipeline
+(`useRenderPipeline` from `@react-three/tsl`), composites
+`sky.applyHaze(scenePass)` over the scene and dithers the output. `<Sky>`
+then refreshes the aerial-perspective volume every frame: its froxels depend
+on the camera transform, so the refresh sits outside the dirty flags that
+govern the other LUTs.
+
+Haze needs the aerial-perspective LUT, which `<Sky enableAerialPerspective>`
+builds by default. Turned off, `<SkyEffects>` logs an error and renders
+without haze; fog still works.
+
+## Who owns which knob
+
+| Where          | What                                                                                                                                       | Change                |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | --------------------- |
+| `<Sky>`        | `hazeStrength`, `hazePolicy`, `hazeAltitudeBlend`, `apDistanceScale`, `fog`                                                                | live (uniforms)       |
+| `<SkyEffects>` | `haze`: `raymarchFallback`, `raymarchSampleCount`, `apRefineSteps`, `useCameraFar`, `logarithmicDepthBuffer`, `debugMode`, `shadows.light` | rebuilds the pipeline |
+| `<SkyEffects>` | `haze.shadows`: `samples`, `maxDistance`, `strength`, `resolution`                                                                         | live                  |
+
+The build-time options are compared by value, so an inline
+`haze={{ raymarchFallback: false }}` rebuilds only when its contents change.
+
+## Composing with other effects
+
+The chain is fixed: scene pass → `before` → haze → fog → clouds → `after` →
+dither. Effects that should sit _under_ the haze (AO, bloom on the unhazed
+scene, colour work) go in `before`; effects on the final image (bloom on the
+hazed image, FXAA, grading) go in `after`:
+
+```tsx
+import { bloom } from 'three/addons/tsl/display/BloomNode.js'
+
+<SkyEffects after={(color) => color.add(bloom(color, 0.15, 0.4, 0.9))} />
+```
+
+Haze composites over whatever its input is, and sky pixels keep their base
+colour (the cube already contains the atmosphere), so bloom that spills over
+the sky survives. The exception is [light shafts](#light-shafts): with
+`shadows` on, the shadowed in-scatter is subtracted from sky pixels too.
+
+For an MRT G-buffer (normals for AO, say), configure the scene pass in
+`setup`:
+
+```tsx
+import { mrt, normalView, output } from 'three/tsl'
+
+<SkyEffects
+  setup={({ passes }) => passes.scenePass.setMRT(mrt({ output, normal: normalView }))}
+  before={(color, { passes }) => withAO(color, passes.scenePass)} // your AO, e.g. three's GTAONode
+/>
+```
+
+The callbacks are read when the pipeline is built. Change what they do, then
+call `ref.current.rebuild()`. `<SkyEffects>` owns the canvas's pipeline, so
+don't add a second `useRenderPipeline`.
+
+## Two integrations, one output
+
+Haze on a geometry pixel comes from one of two integrations, chosen per pixel
+by the **policy**:
+
+- **AP LUT.** Samples the pre-baked 32×32×32 froxel volume
+  ([LUTs](../reference/luts#aerialperspectivelut)). Very cheap, but it covers only
+  `apKmPerSlice × 32` km of depth (256 km by default) and is built for a
+  camera inside the atmosphere.
+- **Raymarch fallback.** Integrates the scattering directly per pixel, with
+  the same function the Sky-View LUT is baked with. More expensive, but no
+  range limit and correct at any altitude and orientation.
+
+Sky pixels take neither path. The raymarch runs 64 samples per pixel by
+default (band-free on 1000 km grazing rays from orbit); ground-level scenes
+can cheapen it with `haze={{ raymarchSampleCount: 32 }}`. Scenes whose
+geometry never leaves AP coverage (a city under 256 km) can drop the
+fallback entirely with `haze={{ raymarchFallback: false }}`: the haze node
+shrinks to a LUT sample and composite, which compiles much faster in a large
+post-processing graph. With it off, `hazePolicy="raymarch"` and the altitude
+blend do nothing.
+
+### `hazePolicy`
+
+| Policy             | Behaviour                                                                                                                                                                                                        |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `'auto'` (default) | Blends AP → raymarch by the larger of two weights: **altitude** (smoothstep over `hazeAltitudeBlend`, 50 → 100 km) and **coverage** (geometry past the AP range is raymarched, blended in over its last 128 km). |
+| `'ap'`             | AP first; raymarch only beyond the LUT's range.                                                                                                                                                                  |
+| `'raymarch'`       | Raymarch every geometry pixel. No range limit, full cost everywhere haze shows.                                                                                                                                  |
+
+### `hazeAltitudeBlend`
+
+```tsx
+<Sky hazeAltitudeBlend={{ startKm: 50, endKm: 100 }} />
+```
+
+Below `startKm` the AP LUT is used, above `endKm` the raymarch, smoothstep
+between. Ground-level scenes never reach it; planet-scale scenes may want to
+move or narrow it (see [Planet scale](./planet-scale)).
+
+### Coverage: `apKmPerSlice`
+
+The AP volume covers `apKmPerSlice × 32` km. The default `8` gives 256 km,
+tuned for ground level. Planet-scale scenes that need haze further out
+raise it; it is a construction prop, so the sky rebuilds:
+
+```tsx
+<Sky apKmPerSlice={32}>{/* 1024 km */}</Sky>
+```
+
+`<SkyEffects>` and `<SkyClouds>` pick the value up from the sky.
+
+### `hazeStrength` and `apDistanceScale`
+
+`hazeStrength` multiplies the in-scatter and the AP alpha (surface
+occlusion): `0` no haze, `1` physical, above `1` exaggerated. An art knob,
+independent of the atmosphere parameters.
+
+`apDistanceScale` (Unreal's `AerialPerspectiveViewDistanceScale`) stretches
+the optical path fed into the AP lookup: `2` is twice the haze per metre. It
+is applied at sample time, so nothing re-bakes.
+
+## Light shafts
+
+Without a shadow term every point of air glows as if the sun reached it, so a
+shadow stops at the surface that receives it. Give the haze the sun's shadow
+map and it removes the sunlight the map blocks: objects cast shafts through
+the haze and against the sky.
+
+```tsx
+const area = useRef<Group>(null)
+
+<Canvas renderer={{ shadows: true }}>
+  <Sky timeOfDay={18.4} hazeStrength={1.5}>
+    <SkySun shadowFit={area} />
+    <SkyEffects haze={{ shadows: { samples: 32, maxDistance: 4000 } }} />
+  </Sky>
+  <group ref={area}>{/* trees, buildings, and the air around them */}</group>
+</Canvas>
+```
+
+`shadows: true` uses the most recently mounted `<SkySun>` with the default
+knobs. Pass `shadows.light` for another light: a `DirectionalLight`, a
+vanilla `SkySun`, or a ref to either; it needs `castShadow`. The light is
+compiled into the graph, so changing it rebuilds. A `<SkySun>` or a ref only
+fills in a commit or two after mount, so `<SkyEffects>` waits for the light
+(rendering without haze meanwhile) and, if none shows up within a second,
+builds haze without shafts and warns.
+
+| Option        | Default    | Live | Meaning                                                                         |
+| ------------- | ---------- | ---- | ------------------------------------------------------------------------------- |
+| `light`       | `<SkySun>` | no   | shadow-casting light (or ref)                                                   |
+| `samples`     | `32`       | yes  | march steps per pixel inside the shadow frustum                                 |
+| `maxDistance` | `20000`    | yes  | metres from the camera beyond which nothing is marched                          |
+| `strength`    | `1`        | yes  | multiplier on the removed light; `0` skips the march                            |
+| `resolution`  | `0.5`      | yes  | march resolution vs the drawing buffer; depth-aware upsample keeps edges intact |
+
+**How it works.** The view ray is clipped to the light's shadow frustum (an
+orthographic box), marched through the shadow map with per-pixel jitter, and
+the single-scattered sunlight in shadow, `T(camera→x) · σₛ·phase · T(x→sun)`,
+is removed. That is the term Hillaire's `IntegrateScatteredLuminance`
+multiplies by its shadow lookup; multiple scattering stays unshadowed, as in
+his reference. Sky pixels lose the absolute amount; geometry loses the same
+_fraction_ of its AP in-scatter, so the result agrees with the AP LUT instead
+of fighting its depth slices.
+
+Things to know:
+
+- **The frustum is the effect's extent.** Outside the shadow camera's box
+  everything counts as lit, so a tight caster-only frustum gives short,
+  clipped shafts. Fit it to the air you want shafted, not just the casters:
+  `shadowFit` (an object, a `Box3` or a ref) refits it on every sun move.
+- **The shadow map must exist.** three allocates it once a lit material that
+  can receive the light compiles, and only with `<Canvas renderer={{ shadows: true }}>`.
+  Until then the shafts are simply off.
+- **Physical magnitude.** At `strength: 1` the removed light is the physical
+  single-scattering share, so shafts are clearest toward a low sun (Mie
+  forward peak) over long shadowed paths. Against Bruneton's reference scene
+  the shadowed air reads 0.97–1.16× his radiance with shafts on and
+  1.2–2.1× without.
+- **Cost** (1080p, 32 samples, most of the frame inside the frustum):
+  about +0.6–1.1 ms at `resolution: 0.5`, +2.1–3.1 ms at `1`. It scales with
+  the pixels whose ray enters the frustum times `samples`.
+- One light, orthographic shadows only, no cascades.
+
+## Haze seen from altitude
+
+**Slice refinement.** Above about 1 km camera altitude (fully by 3 km), each pixel on the AP path
+takes the volume's value at the slice just before its surface and integrates
+the remaining stretch of its own ray with two short marches. Without it, a
+planet seen from above shows faint concentric rings and haze 5–13 % too
+light: from high up almost all of a ray's haze sits in its last few
+kilometres, between two slices tens of kilometres apart. With it, the haze
+matches a full per-pixel integration within about 1 %.
+
+| Camera                     | Extra time per frame (1080p, ground filling the screen) |
+| -------------------------- | ------------------------------------------------------- |
+| On the ground (below 1 km) | nothing measurable (skipped)                            |
+| 25 km                      | about 0.55 ms                                           |
+| 75 km (`'auto'`)           | about 1–2 ms                                            |
+
+Above the atmosphere (100 km and up) the default `'auto'` policy raymarches
+every pixel, so the volume isn't used at all. Forcing `hazePolicy="ap"` up
+there brings faint rings back (0.8 % at 150 km, 1.1 % at 300 km);
+`apRefineSteps: 8` roughly halves them at twice the cost.
+
+```tsx
+<SkyEffects haze={{ apRefineSteps: 0 }} /> // off: left out of the shader
+```
+
+`apRefineSteps` (default `4`) needs the raymarch fallback and is build-time.
+
+## Debugging
+
+`haze={{ debugMode }}` swaps the output for a diagnostic view: `'ap-rgb'`,
+`'ap-alpha'`, `'w'`, `'is-sky'`, `'beyond'`, `'lin-depth'`, `'view-z'`,
+`'rm-rgb'`, `'rm-alpha'`, and with shafts `'shadow-occlusion'` (fraction of
+march samples in shadow) and `'shadow-deficit'` (the removed light, ×5). It
+is a debugging surface, not a stable API.
+
+## Depth: `logarithmicDepthBuffer` and `useCameraFar`
+
+`<SkyEffects>` passes the renderer's `logarithmicDepthBuffer` to the haze,
+fog and clouds, so depth reconstruction always matches the canvas.
+
+Sky pixels are found by their raw depth: the sky draws without writing depth,
+so a pixel still at the cleared depth of exactly `1.0` is sky, at any
+near/far ratio. A second test is OR-ed in for a custom sky that writes its own
+far-plane depth: linear depth above `0.999`, or with `useCameraFar`, `viewZ`
+beyond `−0.999 · camera.far`. `useCameraFar` turns on by itself when
+`camera.far > 1e6` (planet-scale cameras); you rarely need to set it.
+
+## Grades and haze
+
+With a [sky grade](./sky-grades) assigned, AP in-scatter is graded by the same
+table as the sky. The grade is linear in the light, so a partial-path
+in-scatter is graded exactly like the full sky, and its added light (night
+fill, a gradient's `replace`) is weighted by the haze opacity: a fully hazed
+silhouette lands on the graded sky behind it. `skyLuminanceFactor` applies to
+haze the same way. Nothing to configure.
+
+## Height fog
+
+`<SkyEffects fog>` adds classic exponential height fog whose colour is the
+baked sky behind the geometry: distant terrain fades into the sky that is
+actually there (the sun-side glow, the horizon gradient, twilight colours)
+rather than a constant colour, and nothing is rendered per frame for it.
+
+```tsx
+<Sky enableAerialPerspective={false} fog={{ density: 0.3, heightFalloff: 300 }}>
+  <SkyEffects haze={false} fog />
+</Sky>
+```
+
+The knobs are live props of `<Sky fog>`, merged onto `FOG_DEFAULTS`:
+
+| Knob            | Default | Meaning                                                                                                                         |
+| --------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `density`       | `0.3`   | Extinction per km at `baseHeight`. Visibility is about `3.9 / density` km: `0.3` is a hazy day (~13 km), `4` and up is fog.     |
+| `heightFalloff` | `300`   | Scale height in metres: density drops by 1/e every `heightFalloff` metres above `baseHeight` (and grows the same way below it). |
+| `baseHeight`    | `0`     | Altitude in metres where density equals `density` (world `y` on flat ground).                                                   |
+| `maxOpacity`    | `1`     | Cap on the fog (Unreal `FogMaxOpacity`). Below 1 keeps distant silhouettes; `0` turns it off without a rebuild.                 |
+
+Build-time options go on `<SkyEffects fog={{ ... }}>`: `nightBlur` (default
+`0.4`, the PMREM roughness of the night colour; `0` keeps the sharp sky at all
+hours) and `debugMode` (`'fog-amount'`, `'fog-color'`, `'is-sky'`).
+
+### Fog or haze?
+
+|                           | Height fog                                         | Aerial perspective                                                       |
+| ------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------ |
+| Per-frame work            | none                                               | AP LUT compute every frame                                               |
+| Per pixel                 | one sky-cube sample (plus a PMREM sample at night) | one 3D LUT sample (plus the raymarch past coverage)                      |
+| Measured cost, 1080p      | +0.09–0.10 ms by day, +0.15–0.16 ms at night       | +0.32–0.35 ms, LUT included                                              |
+| Colour with distance      | veils toward the sky colour; grey extinction       | physical: blue in-scatter, per-channel transmittance (distant reddening) |
+| Amount                    | an art knob (`density`, `heightFalloff`)           | follows the atmosphere (`turbidity`, `apDistanceScale`)                  |
+| `enableAerialPerspective` | not needed                                         | required                                                                 |
+| Light shafts              | no                                                 | yes                                                                      |
+| Scale                     | local: ground fog, valley fog, a hazy city         | ground to orbit                                                          |
+
+Use fog when the budget is tight, for thick or stylised weather the physical
+atmosphere can't produce (valley fog, a murky city), or when the sky is all
+you need from the library. Use haze when distant geometry should take the
+atmosphere's real colour shift, at altitude, or with shafts. The two compose:
+`<SkyEffects haze fog>` puts a ground fog over physical aerial perspective.
+
+### How fog works
+
+**Opacity.** Density is `σ(h) = σ₀·e^(−(h − h₀)/H)` along the straight view
+ray, so the optical depth has a closed form,
+
+```
+τ = σ₀ · d · e^(−min(a, a + x)) · (1 − e^(−|x|)) / |x|,   a = (h_cam − h₀)/H,  x = d·cosθ/H
+```
+
+with `d` the distance along the ray and `cosθ` its vertical component. It
+never forms a large exponential, and the level-ray limit (`x → 0`) is a
+series. Opacity is `min(1 − e^(−τ), maxOpacity)`. The same expression is
+exported for the CPU as `fogOpticalDepth(ray, fog)` and `fogOpacity(ray, fog)`
+from `@pmndrs/sky` (gameplay visibility checks), with `ray` as
+`{ distance, rayUp, cameraHeight }`. Camera height is the sky's own (world
+`y`, or altitude above the sphere with `planetCenter`), and "up" is local, so
+planet-scale scenes get fog around the camera.
+
+**Colour.** The sky cube along the view ray, at full resolution. Rays below
+the horizon read the mirrored direction (continuous at the nadir, unlike a
+clamp), and samples stay one texel above the horizon so filtering doesn't
+blend in the dark lower half.
+
+**Night.** The cube holds the baked Milky Way; sampled sharply it would print
+the galaxy's dust lanes onto fogged geometry. Below −10° sun elevation (fully
+by −16°) the fog colour blends to the PMREM-filtered sky at roughness
+`nightBlur`, a soft glow that still brightens toward the galaxy.
+
+What fog can't do: extinction is grey, so distant objects veil but never
+shift colour; there is no sun in-scatter beyond what the sky colour holds;
+and `density` isn't tied to the atmosphere.
+
+## Writing your own pipeline
+
+`<SkyEffects>` covers the usual chain. For full control, skip it and build
+the graph yourself with `useRenderPipeline`; `<Sky>` refreshes the AP volume
+once `applyHaze` has run:
+
+```tsx
+import { useRenderPipeline } from '@react-three/tsl'
+import { ditherOutput } from '@pmndrs/sky'
+import { useSky } from 'react-three-sky'
+
+function CustomPipeline() {
+  const sky = useSky()
+  useRenderPipeline(({ renderPipeline, passes }) => {
+    const { scenePass } = passes
+    const hazed = sky.applyHaze(scenePass.getTextureNode(), { scenePass })
+    renderPipeline.outputColorTransform = false
+    renderPipeline.outputNode = ditherOutput(sky.applyFog(hazed, { scenePass }))
+  })
+  return null
+}
+```

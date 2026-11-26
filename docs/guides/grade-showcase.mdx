@@ -1,0 +1,99 @@
+---
+title: Grade showcase pattern
+description: 'One authored grade across a styled app: the sky, reflections and depth haze, with the editor embedded in your own UI.'
+nav: 109
+---
+
+The upstream [Sagami Bay demo](https://sky.docs.pmnd.rs/examples/fuji/) is a
+React Three Fiber app that frames Fuji, layered hills and an animated sea in a
+paper print, with the Sky Editor embedded in a floating "Print studio". One
+live grade colours the sky, the water's lighting and the distance haze. This
+page is that integration pattern with `react-three-sky`.
+
+## One grade, many consumers
+
+Create the grade once and pass it by reference. Every consumer of the sky
+follows its edits:
+
+```tsx
+import { SkyGrade } from '@pmndrs/sky'
+import fuji from './fuji-grade.json'
+
+const EDITIONS = {
+  haze: { hour: 15, exposure: 40, turbidity: 2.5 },
+  dusk: { hour: 18.6, exposure: 45, turbidity: 1.5 },
+  night: { hour: 22, exposure: 40, turbidity: 1 },
+}
+
+function Print({ edition = EDITIONS.dusk }) {
+  const grade = useMemo(() => SkyGrade.fromJSON(fuji), [])
+  return (
+    <Sky grade={grade} exposure={edition.exposure} turbidity={edition.turbidity} timeOfDay={edition.hour}>
+      <SkySun />
+      <Sea />
+      <SkyEffects after={paperFinish} /> {/* your own TSL finish: (color) => node */}
+    </Sky>
+  )
+}
+```
+
+- **The sky and IBL** carry the grade through the cube bake.
+- **Haze** is graded by the same table, so the hills fade into the graded
+  sky behind them.
+- **Your own captures** (a reflection probe for the water, say) refresh after
+  each bake with `useBakeListener`:
+
+```tsx
+function Sea() {
+  const probe = useRef<CubeCamera>(null)
+  const gl = useThree((s) => s.renderer)
+  const scene = useThree((s) => s.scene)
+  useBakeListener(() => probe.current?.update(gl, scene))
+  // ...
+}
+```
+
+## Light "editions" without reassigning the grade
+
+The demo's Haze, Dusk and Night buttons change the physical sun, exposure,
+turbidity and depth, not the grade, so the authored look survives every
+edition. In React that is just props: tween `timeOfDay`, `exposure` and
+`turbidity` (or drive them from a spring) and keep `grade` constant. Pause the
+tween while the editor holds sun control (`acquireSunControl`).
+
+## The editor in your own panel
+
+```tsx
+function Studio({ children }: { children: ReactNode }) {
+  const panel = useRef<HTMLDivElement>(null)
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <button onClick={() => setOpen((o) => !o)}>Adjust print</button>
+      <div ref={panel} className="studio" hidden={!open} />
+      <Canvas>
+        <Sky>
+          {children}
+          <SkyEditor open={open} layout="embedded" container={panel} capabilities={{ haze: true }} />
+        </Sky>
+      </Canvas>
+    </>
+  )
+}
+```
+
+**Restore** is `ref.current.loadGrade(original)`, which is one undoable step.
+
+## Post-processing after the grade
+
+A paper finish, vignette or film grain goes in `<SkyEffects after>`. It runs
+after haze and before the output transform, so the grade's linear-light
+operation is untouched. Bloom on a bright sun and water glints belongs there
+too; a broad threshold transition keeps bloom from tracing a contour through a
+smooth graded sky.
+
+## The sun disc
+
+`<SkySun>` carries the visible sun disc on its light, so terrain depth hides
+it as it sets. Its radiance (`<Sky sunDisc={{ intensity }}>`) is independent
+of the scene light, so a dramatic glowing disc doesn't over-light the scene.

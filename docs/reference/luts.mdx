@@ -1,0 +1,116 @@
+---
+title: LUTs
+description: The four Hillaire lookup textures — pipeline order, resolutions, quality tiers and the ILLUMINANCE_IS_ONE contract.
+nav: 208
+---
+
+`@pmndrs/sky` bakes Hillaire's atmosphere integral into a small chain of
+lookup textures instead of raymarching the full integral for every pixel
+every frame. The [baker](./baker) owns and sequences them. You don't touch
+them to use the sky; they matter when you sample them in your own shader or
+read them back.
+
+```tsx
+const { transmittanceLUT, multiScatterLUT, skyViewLUT, aerialPerspectiveLUT } = useSkyBaker()
+```
+
+## Pipeline order
+
+```
+Transmittance LUT ──┬──► MultiScatter LUT ──┬──► Sky-View LUT ──► sky mesh / cube bake
+                    │                       │
+                    └───────────────────────┴──► Aerial-perspective LUT ──► haze, clouds
+```
+
+Transmittance and MultiScatter depend only on the atmosphere. Sky-View also
+depends on the sun and the camera altitude. The aerial-perspective volume
+depends on the camera's full transform and is rebuilt every frame it is used.
+
+## `TransmittanceLUT`
+
+256×64 by default. Optical depth from a point to the top of the atmosphere,
+stored as transmittance over `(viewHeight, viewZenithCosAngle)`. Re-rendered
+on an atmosphere change only. The sky, haze, the physical sun light (through a
+CPU twin) and the clouds all read it.
+
+## `MultiScatterLUT`
+
+32×32 by default. Hillaire's multiple-scattering approximation as one extra
+pass over altitude and sun-zenith angle, sampling the transmittance LUT.
+Re-rendered on an atmosphere change only.
+
+## `SkyViewLUT`
+
+192×108 by default. The sky the camera sees, in a horizon-packed
+`(azimuth, elevation)` parameterisation, integrated with 30 samples per texel
+from both LUTs above. Re-rendered when the sun or camera altitude changes, or
+the atmosphere.
+
+The samples are spaced quadratically along the ray (segment `s` spans
+`(s/N)²…((s+1)/N)²`), as in Hillaire's variable-sample-count path, crowding
+the dense air near the camera; the open sky matches Bruneton's reference
+within a few percent. The two per-pixel raymarch fallbacks (sky above
+`topRadius`, haze past AP coverage) use the same spacing.
+
+The horizon packing assumes the camera is inside the atmosphere. Approaching
+`topRadius` it collapses into concentric bands, so above it the sky mesh
+raymarches per pixel instead ([Planet scale](../guides/planet-scale#above-the-atmosphere)).
+
+## `AerialPerspectiveLUT`
+
+A 32×32×32 froxel volume (`x`, `y` in screen space, `z` in squared-distributed
+depth slices) covering `apKmPerSlice × 32` km. Built with a WebGPU compute
+pass. Each voxel marches from the camera through its slice's depth, storing
+in-scattered luminance (RGB) and transmittance (A). As in Hillaire's
+reference, a voxel ending below the ground is pulled up onto it, and with the
+camera above the atmosphere the march starts where the ray enters it.
+
+The step count follows the slice, `2 · (slice + 1)` steps (2 for the nearest,
+64 for the farthest), as equal segments covering the whole froxel ray.
+Against a 2048-step integral the mean in-scatter error is about 0.5 %.
+Consumed by haze and clouds, not by the sky mesh.
+
+## Resolutions
+
+```ts
+import { LUT_RESOLUTIONS } from '@pmndrs/sky'
+// {
+//   transmittance: { width: 256, height: 64 },
+//   multiScatter: { width: 32, height: 32 },
+//   skyView: { width: 192, height: 108 },
+//   aerialPerspective: { x: 32, y: 32, z: 32, kmPerSlice: 8 },
+// }
+```
+
+`<Sky quality>` picks a tier (the AP volume isn't part of it):
+
+| `quality`  | Transmittance | MultiScatter | Sky-View |
+| ---------- | ------------- | ------------ | -------- |
+| `'low'`    | 128×32        | 16×16        | 96×54    |
+| `'medium'` | 256×64        | 32×32        | 192×108  |
+| `'high'`   | 512×128       | 64×64        | 256×144  |
+
+Every size is sampled correctly: each LUT un-maps its texels with its own
+size, and every MultiScatter and Sky-View lookup applies Hillaire's sub-texel
+UV correction with the size of the texture it samples. If you sample a LUT in
+your own shader, take the size from the texture, not from `LUT_RESOLUTIONS`.
+
+## The `ILLUMINANCE_IS_ONE` contract
+
+The most important thing to know when reading LUT values yourself (debug
+readback, a custom shader): Hillaire's integrator uses a sun illuminance of
+`1`, so every LUT stores the sky's response **per unit sun illuminance**, not
+display-ready luminance. Raw Sky-View and AP values are small (about
+`0.001`–`0.04`) and render black without a scale.
+
+`luminanceScale` on the sky mesh (`<Sky exposure>`, default `40`) multiplies
+the Sky-View sample at composite time. Haze and clouds take the same uniform,
+so their LUT samples stay consistent with the background. **A custom consumer
+must apply it too** (`useSkyBaker().sky.luminanceScale`, times `sunColor`),
+or the result looks unlit.
+
+`40` is a display convention, not a physical constant. The LUT values
+themselves are physical: at `luminanceScale = 1` with
+`skyLuminanceFactor = (1.474, 1.8504, 1.91198)` (Bruneton's solar spectrum),
+the open sky matches Bruneton's reference within ±5 %. Under ACES at
+`toneMappingExposure 0.5`, `exposure={24}` matches Bruneton's look.

@@ -1,0 +1,155 @@
+---
+title: Clouds
+description: SkyClouds, CloudLayer, applyClouds and coverageToThreshold.
+nav: 203
+---
+
+```tsx
+import {
+  SkyClouds,
+  CloudLayer,
+  applyClouds,
+  coverageToThreshold,
+  CLOUD_DEFAULTS,
+  CLOUD_BUILD_DEFAULTS,
+} from 'react-three-sky/effects'
+```
+
+See the [Clouds guide](../guides/clouds) for how to use them and
+[The physical model](../guides/physical-model#the-clouds) for how they relate
+to the sky.
+
+## SkyClouds
+
+One cloud layer under the nearest `<Sky>`, rendered by the `<SkyEffects>` in
+the same `<Sky>` (after haze and fog). Every prop is live except the four
+build options, which rebuild the effect. A removed prop returns to its
+default.
+
+### Live props (`CloudLayerOptions`)
+
+| Prop                   | Default  | Unit / range | Notes                                                            |
+| ---------------------- | -------- | ------------ | ---------------------------------------------------------------- |
+| `coverage`             | `0.4`    | `0..1`       | Approximate fraction of the sky covered (calibrated, see below). |
+| `density`              | `0.04`   | 1/m          | Extinction per metre at full density.                            |
+| `bottom`               | `1500`   | m            | Cloud base above the ground.                                     |
+| `top`                  | `4000`   | m            | Cloud tops above the ground.                                     |
+| `shapeScale`           | `4500`   | m            | Billow size: metres per tile of the 64³ shape noise.             |
+| `detailScale`          | `700`    | m            | Erosion size: metres per tile of the 32³ detail noise.           |
+| `detail`               | `0.35`   | `0..1`       | How much the detail erodes edges into wisps.                     |
+| `weatherScale`         | `30000`  | m            | Size of the cloudy and clear patches.                            |
+| `weatherContrast`      | `1.2`    | ≥ 0          | Coverage variation between patches; `0` uniform.                 |
+| `wind`                 | `[8, 3]` | m/s          | Along world X and Z.                                             |
+| `evolution`            | `0.8`    | m/s          | Upward drift of the noise: the shapes change slowly.             |
+| `forwardScattering`    | `0.75`   | HG g         | Forward lobe: silver lining.                                     |
+| `backScattering`       | `-0.25`  | HG g         | Back lobe.                                                       |
+| `backScatteringWeight` | `0.3`    | `0..1`       | Back lobe weight.                                                |
+| `multipleScattering`   | `0.5`    | `0..1`       | In-cloud multiple scattering.                                    |
+| `sunIntensity`         | `1`      |              | Sunlight multiplier.                                             |
+| `ambientIntensity`     | `1`      |              | Skylight multiplier.                                             |
+| `maxDistance`          | `120000` | m            | Longest stretch of cloud marched along a ray.                    |
+
+### Build props (`CloudBuildOptions`)
+
+| Prop         | Default | Notes                                            |
+| ------------ | ------- | ------------------------------------------------ |
+| `steps`      | `64`    | Samples per view ray.                            |
+| `lightSteps` | `6`     | Samples per light ray.                           |
+| `resolution` | `0.5`   | March resolution relative to the drawing buffer. |
+| `temporal`   | `true`  | Jittered accumulation with reprojection.         |
+
+### `ref`
+
+The `CloudLayer`. One layer exists per sky; it outlives prop changes and is
+replaced only with a new `<Sky>` instance.
+
+### Behaviour
+
+- Keeps the canvas rendering every frame (the wind moves the clouds), also on
+  a `frameloop="demand"` canvas.
+- Tracks the sky's frame: on flat ground the coverage pattern is anchored to
+  world X/Z; with `<Sky planetCenter>`, to the sphere.
+- Makes `<Sky>` refresh the aerial-perspective volume each frame (the clouds
+  read it), with or without haze.
+
+## `CloudLayer`
+
+The uniforms the effect reads, for driving a layer from your own code.
+
+```ts
+class CloudLayer {
+  constructor(options?: CloudLayerOptions)
+  set(options: CloudLayerOptions): this // unset options keep their value
+  advance(delta: number): void // integrate wind and evolution (seconds)
+
+  readonly coverage: UniformNode<number> // the shader threshold, not the 0..1 fraction
+  readonly density, bottom, top, shapeScale, detailScale, detail,
+    weatherScale, weatherContrast, forwardScattering, backScattering,
+    backScatteringWeight, multipleScattering, sunIntensity,
+    ambientIntensity, maxDistance: UniformNode<number>
+  readonly windOffset: UniformNode<Vector3> // accumulated displacement (m)
+  readonly wind: Vector2 // m/s along X and Z
+  evolution: number // m/s upward
+  planetCenter: Vector3 | null // world metres in planet mode, null on flat ground
+}
+```
+
+The effect advances the wind itself from the frame time; call `advance` only
+when you render the layer with your own node.
+
+## `applyClouds(color, options)`
+
+The cloud node, for a pipeline written by hand:
+
+```ts
+function applyClouds(color: Node, options: ApplyCloudsOptions): Node
+
+interface ApplyCloudsOptions extends CloudBuildOptions {
+  sky: Sky
+  scenePass: PassNode
+  layer: CloudLayer
+  logarithmicDepthBuffer?: boolean // must match the renderer
+}
+```
+
+```tsx
+function Pipeline() {
+  const sky = useSky()
+  const layer = useMemo(() => new CloudLayer({ coverage: 0.5 }), [])
+  useRenderPipeline(({ renderPipeline, passes }) => {
+    const { scenePass } = passes
+    const hazed = sky.applyHaze(scenePass.getTextureNode(), { scenePass })
+    renderPipeline.outputNode = applyClouds(hazed, { sky, scenePass, layer })
+  })
+  return null
+}
+```
+
+Put it after `applyHaze` / `applyFog`: haze and fog treat silhouette pixels
+with the cloudless sky cube, so composited before them the clouds would show a
+sky-coloured fringe along silhouettes. The node reads the AP volume, which
+`<Sky>` refreshes once haze is applied; without haze, mount a `<SkyClouds>` or
+call `sky.updateAerialPerspective()` yourself each frame. Dispose the node
+(`node.dispose()`) when you replace it: it owns three half-float render
+targets and a reference on the shared noise.
+
+## `coverageToThreshold(coverage)`
+
+Maps the user-facing coverage (the fraction of vertical columns with an
+optical depth above 0.5, measured over the noise at the default shape
+settings) to the density threshold the shader uses. Piecewise linear through
+the measured points, strictly increasing, clamped to `0..1`:
+
+| coverage  | 0   | 0.01 | 0.06 | 0.12 | 0.22 | 0.32 | 0.44 | 0.58 | 0.69 | 0.81 | 0.91 | 0.96 | 1   |
+| --------- | --- | ---- | ---- | ---- | ---- | ---- | ---- | ---- | ---- | ---- | ---- | ---- | --- |
+| threshold | 0   | 0.1  | 0.2  | 0.25 | 0.3  | 0.34 | 0.38 | 0.42 | 0.46 | 0.5  | 0.55 | 0.6  | 0.7 |
+
+## Defaults
+
+`CLOUD_DEFAULTS` (`Required<CloudLayerOptions>`) and `CLOUD_BUILD_DEFAULTS`
+(`Required<CloudBuildOptions>`) hold the values in the tables above.
+
+## Types
+
+`SkyCloudsProps`, `CloudLayerOptions`, `CloudBuildOptions` and
+`ApplyCloudsOptions` are exported from `react-three-sky/effects`.

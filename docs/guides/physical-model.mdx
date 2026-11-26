@@ -1,0 +1,144 @@
+---
+title: The physical model (Hillaire 2020)
+description: How the sky and the volumetric clouds follow Hillaire's EGSR 2020 atmosphere technique, section by section, and where they go beyond it.
+nav: 102
+---
+
+`@pmndrs/sky` implements Sébastien Hillaire's
+[_A Scalable and Production Ready Sky and Atmosphere Rendering Technique_](https://sebh.github.io/publications/egsr2020.pdf)
+(EGSR 2020), checked against his reference code and Bruneton's precomputed
+scattering. This page maps the paper to what renders, for the sky core and
+for the clouds this package adds. Section numbers refer to the paper.
+
+## The sky
+
+### Atmosphere model (§4)
+
+A planet sphere of radius `bottomRadius` (6360 km on Earth) inside an
+atmosphere shell up to `topRadius` (6460 km). Three media, each with an
+altitude density profile:
+
+- **Rayleigh** (air molecules): scattering only, exponential density with an
+  8 km scale height. Blue sky, red sunsets.
+- **Mie** (aerosols): scattering and absorption, exponential density with a
+  1.2 km scale height, anisotropic phase (`miePhaseG`, default 0.8).
+- **Ozone**: absorption only, a tent profile centred at 25 km. Keeps the sky
+  blue with the sun at the horizon.
+
+All of it is `AtmosphereParams` ([Tuning the atmosphere](./tuning-atmosphere)).
+The presets change these numbers, not the method.
+
+### Rendering equation (§3)
+
+In-scattered light along a view ray is the integral of
+`σs(x) · T(c, x) · S(x, l) · p(v, l) · E` over the ray, where `S` is the sun's
+visibility times its transmittance from `x` to the top of the atmosphere
+(eq. 4). Every LUT below evaluates a piece of this.
+
+### Transmittance LUT (§5.2)
+
+Optical depth from a point to the top of the atmosphere, as a function of
+altitude and view-zenith angle, 256×64 by default. Sun and camera
+independent, so it re-bakes only when the atmosphere changes. Everything that
+needs `T(x, sun)` (the sky, haze, the physical sun light, the clouds) reads
+this one texture.
+
+### Multiple-scattering LUT (§5.5)
+
+The paper's central idea: higher scattering orders are approximated as
+isotropic and spatially uniform around a point, which turns the infinite sum
+into a geometric series evaluated once per point (`Ψms`, eq. 11), stored
+in a 32×32 LUT over altitude and sun-zenith angle. Ground albedo enters here
+as the ground bounce. `multiScatteringFactor` is a gain on this term (`1` is
+physical).
+
+### Sky-View LUT (§5.3)
+
+The sky as seen from the camera's altitude, 192×108, horizon-packed (more
+texels near the horizon, where the sky changes fastest) and re-baked when the
+sun or the camera altitude moves. Its 30 samples per ray are spaced
+quadratically, as in Hillaire's variable-sample-count path, which matches
+Bruneton's open-sky reference within a few percent. The sky mesh samples it
+per pixel; the cube bake captures it for the background and IBL.
+
+Above `topRadius` the horizon packing collapses, so the sky mesh switches to a
+per-pixel raymarch (30 samples, multiple scattering included), as Hillaire's
+reference does.
+
+### Aerial-perspective volume (§5.4)
+
+In-scatter (RGB) and transmittance (A) toward the camera in a 32×32×32 volume
+fitted to the view frustum, re-built every frame. The paper requires this
+aerial perspective on opaque geometry and on translucent elements
+"such as clouds" for consistency; haze and the clouds both read it. Each
+slice marches `2 · (slice + 1)` steps over its whole froxel ray, so the
+volume's mean in-scatter error is about 0.5 % against a 2048-step reference.
+Haze adds a per-pixel raymarch where the volume doesn't reach (beyond its
+range, or from orbit) and refines between slices from altitude
+([Haze](./haze#haze-seen-from-altitude)).
+
+### Units (§5.5.3)
+
+The LUTs are baked for a sun of illuminance 1 (the `ILLUMINANCE_IS_ONE`
+contract): they store sky response per unit sun illuminance. `exposure`
+(`luminanceScale`, default 40) and `sunColor` scale them at display time, so
+every consumer has to apply the same scale (see [LUTs](../reference/luts#the-illuminance_is_one-contract)).
+
+### Light shafts
+
+The shafts remove the single-scattered sunlight that the sun's shadow map
+blocks, which is the `Vis` factor of eq. 4 evaluated with a shadow map for the
+scene's own geometry. Multiple scattering stays unshadowed, as in the
+reference.
+
+### Performance (§7)
+
+The paper's budget is a few LUT updates per frame and a cheap per-pixel
+lookup. The core goes further on the static parts: Transmittance and
+MultiScatter re-bake only on an atmosphere change, Sky-View and the cube only
+on a sun or altitude change, and the IBL is re-filtered with one compute pass.
+
+## The clouds
+
+The paper doesn't render clouds, but it says how other participating media
+must meet the atmosphere. `<SkyClouds>` follows it point by point.
+
+| Paper                                                 | Clouds                                                                                                                                                                                                                                                                                                                                              |
+| ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Aerial perspective on translucent media (§5.4)        | The clouds sample the sky's own AP volume at their opacity-weighted depth, with the haze's `hazeStrength` and `apDistanceScale`, so a cloud and a mountain at the same distance get the same atmosphere. Beyond the volume's range, or from altitude (the `hazeAltitudeBlend` window), they use the transmittance LUT for the camera-to-cloud path. |
+| Sun visibility and transmittance (§3, eq. 4)          | Sunlight at every cloud sample is the planet's shadow times the transmittance LUT toward the sun: the same parameterisation and the same texture as the sky, so clouds redden and go dark exactly when the sky's sunlight does.                                                                                                                     |
+| Unit illuminance (§5.5.3)                             | Cloud lighting is computed for unit illuminance and scaled by `exposure` × `sunColor`, like the LUTs, so clouds and sky share one scale.                                                                                                                                                                                                            |
+| Planet model (§4)                                     | The layer is a shell of constant radii around the same sphere as the atmosphere. Ground, high-altitude and orbit views are one code path.                                                                                                                                                                                                           |
+| Multiple scattering in the atmosphere (§5.5)          | Skylight on the clouds comes from the sky cube, which is rendered with the multiple-scattering LUT, so higher-order atmospheric scattering reaches them.                                                                                                                                                                                            |
+| Energy-conserving integration (§5.5.2)                | Each march step integrates scattering analytically over the step (the Hillaire 2015 solution the paper recommends for its own integrals), so results don't depend on the step count.                                                                                                                                                                |
+| Ray-marched volumetrics: jitter and reprojection (§7) | The clouds march at reduced resolution with per-pixel, per-frame jitter, and accumulate frames with reprojection.                                                                                                                                                                                                                                   |
+
+### Beyond the paper
+
+- **In-cloud multiple scattering.** Wrenninge's decaying octaves plus an
+  isotropic diffuse term. The diffuse term is the paper's idea applied to
+  cloud (orders above the first treated as isotropic), but its strength is a
+  tuned constant rather than derived from the medium the way `Ψms` is.
+- **Phase function.** Two Henyey-Greenstein lobes (forward and back), as the
+  paper allows for Mie; clouds need the strong forward peak for silver
+  linings.
+- **Grades.** The AP in-scatter on clouds isn't run through the sky's grade
+  (the grade's shader function isn't public in `@pmndrs/sky`); the grade
+  reaches clouds through the skylight. With no grade, clouds and haze match.
+- **Noise.** The density field is the Schneider 2015 construction
+  (Perlin-Worley base, Worley erosion, a weather map for coverage), which the
+  paper doesn't cover.
+
+## References
+
+- S. Hillaire, _A Scalable and Production Ready Sky and Atmosphere Rendering
+  Technique_, EGSR 2020 ([paper](https://sebh.github.io/publications/egsr2020.pdf),
+  [code](https://github.com/sebh/UnrealEngineSkyAtmosphere)).
+- E. Bruneton, _Precomputed Atmospheric Scattering: a New Implementation_,
+  2017 ([code](https://github.com/ebruneton/precomputed_atmospheric_scattering)).
+- S. Hillaire, _Physically Based and Unified Volumetric Rendering in
+  Frostbite_, SIGGRAPH 2015 (energy-conserving integration).
+- A. Schneider, _The Real-time Volumetric Cloudscapes of Horizon Zero Dawn_,
+  SIGGRAPH 2015 (cloud noise and weather).
+- M. Wrenninge et al., _Oz: The Great and Volumetric_, SIGGRAPH 2013
+  (multiple-scattering octaves).

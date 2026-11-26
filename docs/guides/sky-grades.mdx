@@ -1,0 +1,254 @@
+---
+title: Sky grades
+description: Art-direct the sky across the whole day with a keyframed lookup table over the physical sky, a gradient or a solid colour, plus a night fill, ambient light and dithering.
+nav: 106
+---
+
+A **sky grade** is a lookup table an artist authors over the physical sky,
+keyed on the time of day. Each keyframe says how to colour the sky at one sun
+elevation, region by region; the sky blends the keyframes on either side of
+the sun as it moves. It is the time-of-day colour grading workflow from game
+engines: scrub through the day, stop where it looks wrong, fix it there.
+
+```tsx
+import { Sky } from 'react-three-sky'
+
+<Sky timeOfDay={19} grade="storybook" />
+```
+
+Or skip keyframes and hand it a gradient:
+
+```tsx
+import { horizonToZenith, solidSky } from '@pmndrs/sky'
+
+const warm = horizonToZenith('#f3c98f', '#4f8fdb') // two colours, fixed all day
+const flat = solidSky('#7f9fd0') // one colour
+
+<Sky grade={warm} />
+```
+
+## The `grade` prop
+
+| Value                                                         | Behaviour                                                                                   |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| a `SkyGrade` instance                                         | Kept **by reference**: `grade.updateKey(...)` and the other edits update the sky live.      |
+| a registered name (`'storybook'`, `'blue-night'`)             | Resolved from the registry (`registerGrade` adds your own).                                 |
+| a definition, key list or saved grade (object or JSON string) | Compared **by value**: an inline definition re-applies only when its contents change.       |
+| `null`                                                        | Clears the grade.                                                                           |
+| left out                                                      | Removing the prop clears a grade the prop set; a grade assigned through the instance stays. |
+
+`onGradeChange` reports assignments and edits, including edits made through
+the instance or the [editor](./sky-editor):
+
+```tsx
+const grade = useMemo(() => new SkyGrade(saved), [])
+
+<Sky grade={grade} onGradeChange={(g) => g && save(JSON.stringify(g))} />
+
+// elsewhere, from your own UI:
+grade.updateKey(2, { zones: { antisun: { color: '#e9a3c9', amount: 0.7 } } })
+```
+
+A grade change re-bakes the cube and IBL, never the atmosphere LUTs.
+
+## Why a grade, not a painted sky
+
+A grade never replaces the physics. It **grades** what the atmosphere
+integrator produces: it swaps hue, adjusts brightness and adds light, by
+region, but the sky underneath still reacts to the sun, altitude, turbidity
+and exposure. Three consequences a painted sky would lose:
+
+- **It holds up when anything else changes.** Fly up, raise turbidity or
+  change exposure and the graded sky follows instead of breaking.
+- **Haze matches it.** The grade is linear in the light, so
+  [haze](./haze#grades-and-haze) on distant geometry is graded by the same
+  table: silhouettes never show a seam against the graded sky behind them.
+- **The lighting matches it.** It is applied in the sky shader, before the
+  cube bake, so the background, reflections and IBL all carry it.
+
+## What a keyframe controls
+
+Keyframes sit on **sun elevation in degrees**, because elevation decides how
+a sky reads at any latitude and date (`timeOfDay={6}` is full night at 65° N
+in December and daylight there in June).
+
+| Group      | Controls                                                                                                                                 |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Whole sky  | `exposure` (EV), `saturation`, `temperature`, `tint`, `hue`                                                                              |
+| Gradient   | `gradient: { stops, amount, replace }`: colour stops over elevation; see [Gradients](#gradients)                                         |
+| Zones      | `zenith`, `horizon`, `sunward` (sun side of the horizon), `antisun` (away side), `glow` (around the sun), `ground` (below the horizon)   |
+| Each zone  | `color` (colorize target), `amount` (0..1, how far the hue is swapped), `brightness` (EV)                                                |
+| Zone shape | `horizonHeight` (where horizon hands over to zenith), `sunwardWidth`, `antisunWidth` (azimuth half-widths), `glowSize` (radius), degrees |
+| Night fill | `fill: { zenith, horizon, intensity }`: light added so the night reads deep blue instead of black                                        |
+| Ambient    | `ambient: { color, groundColor, intensity }`: drives [`<SkyAmbient>`](#ambient-light) at this time of day                                |
+
+`zenith` and `horizon` are the base layer. The other zones composite over it
+like layers whose opacity is their mask × `amount`, so a zone left at amount
+0 is transparent and never pulls the colour back to neutral.
+
+**Colorize keeps the channel average, not the luminance.** Swapping a bright
+sunset to deep blue at the same luminance would need a blue channel about 14×
+the luminance, which every tonemapper clips into flat bands. Keeping the
+channel average costs at most 3× on a pure primary, so a saturated target
+reads as a deeper colour, which is what an artist picking it expects.
+
+**The fill is display-referred:** at intensity 1 it reaches the tonemapper at
+its authored colour (the sky divides by `toneMappingExposure`), so `#0b1836`
+shows as about `#0b1836` under neutral tone mapping.
+
+Easing (`ease: 'linear' | 'smooth'`) applies to the segment entering a
+keyframe. Past the first and last keyframes the grade holds their settings.
+
+## Gradients
+
+A keyframe can carry a colour gradient over elevation, with two strengths:
+
+- **`amount`** (0..1) swaps the physical hue for the gradient's and keeps the
+  physical brightness: the sky still brightens toward the sun, darkens at
+  night and responds to altitude; only the colours change.
+- **`replace`** (0..1) mixes the gradient in as the sky itself, at its
+  authored colour and brightness. At 1 the sky _is_ the gradient, the same at
+  any time of day: a stylised fixed sky or a solid colour. Display-referred,
+  like the fill.
+
+```tsx
+const dusk = useMemo(
+  () =>
+    new SkyGrade([
+      {
+        elevation: -12,
+        gradient: {
+          stops: [
+            { at: 0, color: '#26365e' },
+            { at: 90, color: '#070c20', ease: 'smooth' },
+          ],
+          replace: 0.6,
+        },
+      },
+      {
+        elevation: 10,
+        gradient: {
+          stops: [
+            { at: -5, color: '#ff8a5c' },
+            { at: 6, color: '#ffcf8f' },
+            { at: 25, color: '#a685c9', ease: 'smooth' },
+            { at: 90, color: '#33448f' },
+          ],
+          amount: 0.9,
+        },
+      },
+    ]),
+  [],
+)
+```
+
+Stops are `{ at, color, ease? }`: `at` is the view elevation in degrees (−90
+nadir, 0 horizon, 90 zenith), and `ease` shapes the segment entering the stop
+(`'linear'`, `'smooth'`, or a number `n` for `pow(t, n)`). Zones still apply on
+top. Replacing is linear in the light (`physical × (1 − replace) + gradient ×
+replace`), so haze stays coherent and the IBL is lit by the gradient's colours.
+
+| Helper (`@pmndrs/sky`)                    | Builds                                                                                                                                             |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gradientGrade(stops, opts?)`             | A gradient from your stops.                                                                                                                        |
+| `horizonToZenith(horizon, zenith, opts?)` | Two colours; `opts.ease` (default `'smooth'`), `opts.height` (where the zenith colour is reached, default 90°), `opts.ground` (below the horizon). |
+| `solidSky(color, opts?)`                  | One colour everywhere.                                                                                                                             |
+
+All three take `amount` (default 1) and `replace` (default **1**, so the sky
+shows exactly your colours) and return an editable one-keyframe `SkyGrade`,
+which holds all day. Pass `replace: 0` for a tinted physical sky. Create them
+once (`useMemo`) or pass the result straight in: a fresh instance per render
+is a new reference and re-applies.
+
+## Save and load
+
+```tsx
+import dusk from './dusk.json'
+
+<Sky grade={dusk} /> // a saved grade object
+<Sky grade={localStorage.grade} /> // or its JSON string
+```
+
+```ts
+const json = JSON.stringify(grade) // or grade.toJSON()
+const loaded = SkyGrade.fromJSON(json) // string or object
+registerGrade('dusk', json) // then grade="dusk"
+```
+
+The file is versioned (`format: 'pmndrs-sky-grade'`, `version: 1`) and stores
+colours as sRGB hex, so it reads and diffs well. A newer version than the
+build understands is rejected rather than misread.
+
+## Building your own UI
+
+Everything the editor does is public in `@pmndrs/sky`:
+
+| API                                                           | Use                                                                                                 |
+| ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `new SkyGrade(input?)`                                        | `{ name?, keys }` or a key array.                                                                   |
+| `grade.addKey(input)` / `updateKey(i \| key, patch)`          | Nested fields merge: `updateKey(0, { zones: { glow: { amount: 0.4 } } })` keeps the glow's colour.  |
+| `grade.removeKey(i \| key)` / `setKeys(keys)`                 | Keyframes stay sorted; at most `MAX_GRADE_KEYS` (16).                                               |
+| `grade.insertKeyAt(elevation)`                                | A keyframe that starts from what the grade already does there.                                      |
+| `grade.keyAt(elevation, tol?)`                                | The keyframe at an elevation, if any.                                                               |
+| `grade.interpolatedKeyInput(elevation)`                       | The settings in force between keyframes, for a UI.                                                  |
+| `grade.onChange(fn)` / `grade.revision`                       | Change notifications; a sky using the grade subscribes itself.                                      |
+| `grade.evaluate(sunElevation)`                                | Segment, global operator and ambient at a sun elevation.                                            |
+| `grade.apply(rgb, sunEl, viewEl, azimuth, opts?)`             | Grade a linear colour on the CPU (the shader's twin), for swatches. `azimuth` from the sun, 0..180. |
+| `gradeZoneWeights(key, viewEl, azimuth)`                      | How much each zone covers a direction, for hit-testing and guides.                                  |
+| `new SkyGradePreview(sky, { mode })`                          | The dome view as a full-screen quad; `toDome` / `fromDome` map positions to directions.             |
+| `registerGrade(name, input)` / `resolveGrade(any)` / `grades` | The registry the `grade` prop reads.                                                                |
+
+To use `SkyGradePreview` on a second canvas, use three's `CanvasTarget` and
+render it after the main frame, for example in a `useFrame` in the `finish`
+phase; set the target's size while it is the active canvas target.
+
+## Ambient light
+
+The physical night is close to black. `<SkyAmbient>` is a hemisphere fill
+light that fades in as the sun goes down:
+
+```tsx
+<SkyAmbient color="#7088c0" intensity={1.2} nightBelow={-8} dayAbove={2} dayIntensity={0.2} />
+```
+
+| Prop                                           | Default                     | Effect                                                   |
+| ---------------------------------------------- | --------------------------- | -------------------------------------------------------- |
+| `color` / `groundColor` / `intensity`          | `#7088c0` / `#121a2c` / `1` | Night light, from above and below.                       |
+| `dayColor` / `dayGroundColor` / `dayIntensity` | white / `#6b6b6b` / `0`     | Day light; `0` lets the IBL light the day.               |
+| `nightBelow` / `dayAbove`                      | `-6` / `3`                  | Sun elevations of full night and full day.               |
+| `followGrade`                                  | `true`                      | Follow the grade's `ambient` keyframes when it has them. |
+
+When the grade has keyframes with `ambient`, the light follows those instead,
+so the artist sets the night light on the same timeline as the sky; a keyframe
+without `ambient` counts as off between keyframes that have one. The night
+fill does part of this job too (it is light in the cube, so the IBL turns
+blue); the ambient light covers materials without environment lighting and
+sets how bright a night scene reads.
+
+## Banding: dither the output
+
+Skies are slow gradients, and a dusk or night sky is a slow gradient in the
+darkest few dozen 8-bit levels: one level can span 50 pixels and reads as
+contour bands, especially in blues. three's WebGPU output doesn't dither.
+`<SkyEffects>` ends its chain with `ditherOutput`, which tone-maps, encodes and
+adds ±1 level of triangular noise after encoding, the only place it has the
+right size. On a dark dusk gradient the longest run of identical pixels down a
+column went from 57 px to 2 px.
+
+```tsx
+<SkyEffects />                              // dithered, the default
+<SkyEffects haze={false} />                 // dithering with no haze: a minimal pipeline
+<SkyEffects dither={{ bits: 10 }} />        // a 10-bit canvas
+<SkyEffects dither={false} />               // three's plain output transform
+```
+
+A scene rendered without a pipeline has nowhere to dither;
+`<SkyEffects haze={false}>` adds one at the cost of a full-screen pass.
+
+## Cost
+
+- **Runtime:** two texture taps and a little arithmetic per sky pixel, nothing
+  while no grade is assigned. A sun move writes two uniforms.
+- **Per edit:** about 1.3 ms of CPU bake for five keyframes, plus the cube and
+  IBL re-bake (the cost of a sun move). The atmosphere LUTs are never rebuilt.
+- **Memory:** two 32 × 64 × 16 RGBA half-float tables, 512 KB, allocated once.

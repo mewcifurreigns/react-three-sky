@@ -1,0 +1,199 @@
+---
+title: Sky
+description: The Sky component — every prop, what it costs, and the lifecycle of the vanilla instance it owns.
+nav: 200
+---
+
+```tsx
+import { Sky } from 'react-three-sky'
+```
+
+`<Sky>` owns one vanilla [`Sky`](./vanilla) from `@pmndrs/sky`. It builds the
+instance against the canvas renderer, attaches it to the scene
+(`scene.background` + `scene.environment`, unless `background` /
+`environment` say otherwise), updates it every frame and disposes it on
+unmount. Props map onto the instance's setters; anything without a prop is
+reachable through [`useSky()`](./hooks).
+
+Children render once the instance exists, inside
+`<Suspense fallback={null}>`, so every component and hook of this package
+works anywhere inside it, and a child loading assets never suspends the sky
+itself.
+
+## Props
+
+Every prop is optional. A prop either **constructs** (a change disposes the
+instance and builds a new one; children remount against it) or is **live** (it
+calls a setter on the current instance). A live setter costs what it changes:
+
+| Cost        | Re-runs on the next frame                                                     |
+| ----------- | ----------------------------------------------------------------------------- |
+| Rebuild     | New instance: every LUT, the cube and the IBL from scratch; children remount. |
+| Full rebake | Transmittance + MultiScatter + Sky-View LUTs, cube, IBL.                      |
+| Sun rebake  | Sky-View LUT, cube, IBL.                                                      |
+| Cube rebake | Cube and IBL only.                                                            |
+| Uniform     | Nothing is baked; a uniform is written.                                       |
+
+See [Baker: dirty flags](./baker#dirty-flag-semantics) for the flags behind
+these.
+
+### Construction
+
+| Prop                      | Type                          | Default    | Notes                                                                                                                                |
+| ------------------------- | ----------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `quality`                 | `'low' \| 'medium' \| 'high'` | `'medium'` | LUT resolution tier ([LUTs](./luts#resolutions)).                                                                                    |
+| `cubeSize`                | `number`                      | `256`      | Cube face size (px) of the background and IBL bake.                                                                                  |
+| `enableAerialPerspective` | `boolean`                     | `true`     | Build the AP LUT. Needed by haze and clouds; fog works without it.                                                                   |
+| `apKmPerSlice`            | `number`                      | `8`        | AP slice depth in km (coverage = × 32). See [Planet scale](../guides/planet-scale).                                                  |
+| `pmrem`                   | `SkyPmremOptions`             | —          | IBL prefilter: `generator`, `quality`, `minInterval`, `levelsPerFrame`. Compared by value. See [Baker](./baker#environment-refresh). |
+
+A different canvas renderer or scene also rebuilds.
+
+### Scene slots
+
+| Prop          | Type      | Default | Cost      | Notes                                                                                |
+| ------------- | --------- | ------- | --------- | ------------------------------------------------------------------------------------ |
+| `background`  | `boolean` | `true`  | re-attach | Claim `scene.background` for the sky cube.                                           |
+| `environment` | `boolean` | `true`  | re-attach | Claim `scene.environment` for the IBL. `false` keeps your own (an indoor HDRI, say). |
+
+Both map onto `attach(scene, { background, environment })`. The sky never
+writes a slot it didn't claim; releasing a role clears that slot only if it
+still holds the sky's texture. Stars attach either way.
+
+### Frame of reference
+
+| Prop           | Type                   | Default       | Notes                                                                                                                    |
+| -------------- | ---------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `camera`       | `Camera`               | canvas camera | The camera the sky is evaluated from (altitude, the AP volume).                                                          |
+| `planetCenter` | `Vector3 \| [x, y, z]` | flat ground   | Planet centre in metres: altitude and "up" become radial. See [Planet scale](../guides/planet-scale). Compared by value. |
+
+### Time and place
+
+| Prop           | Type                                     | Default | Cost       | Notes                                                                                 |
+| -------------- | ---------------------------------------- | ------- | ---------- | ------------------------------------------------------------------------------------- |
+| `timeOfDay`    | `number`                                 | `12`    | Sun rebake | Hours, `0..24`. NOAA solar position with `latitude` and `dayOfYear`.                  |
+| `latitude`     | `number`                                 | `37.7`  | Sun rebake | Degrees.                                                                              |
+| `dayOfYear`    | `number`                                 | `172`   | Sun rebake | `1..365`.                                                                             |
+| `sunDirection` | `{ elevation, azimuth, raw? }`           | —       | Sun rebake | Degrees; bypasses the solar math. `azimuth` clockwise from `north` unless `raw`.      |
+| `north`        | `'+Z' \| '-Z' \| '+X' \| '-X' \| number` | `'+Z'`  | Sun rebake | Where geographic north points: an axis, or degrees clockwise from +Z seen from above. |
+
+`sunDirection` and the solar inputs both set the sun; whichever changed last
+wins, and on mount `sunDirection` does. Use one or the other. The solar inputs
+have no default in `<Sky>` itself (the instance starts at 12 h, 37.7°, day
+172): removing one keeps the last value, so `sunDirection` alone is never
+overridden.
+
+#### Compass
+
+Azimuths are compass azimuths: degrees clockwise from north, 90 = east, as on
+a map. Facing north, east is on your right.
+
+| `north` | Heading | East is |
+| ------- | ------- | ------- |
+| `'+Z'`  | `0`     | −X      |
+| `'-X'`  | `90`    | −Z      |
+| `'-Z'`  | `180`   | +X      |
+| `'+X'`  | `270`   | +Z      |
+
+Set the heading once (to match a site plan, say) and keep driving the sky
+with `timeOfDay`, `latitude` and `dayOfYear`: the sun, stars, Milky Way and a
+placed `<SkyMoon>` all turn with it.
+
+### Atmosphere
+
+Applied as one group on top of the preset: whenever any of these changes,
+`<Sky>` calls `setPreset` → `setAtmosphere` → `setGroundAlbedo` →
+`setMultiScatteringFactor` → `setTurbidity`. Removing a key or a prop restores
+the preset's value. See [Tuning the atmosphere](../guides/tuning-atmosphere).
+
+| Prop                    | Type                                     | Default   | Cost        | Notes                                                                       |
+| ----------------------- | ---------------------------------------- | --------- | ----------- | --------------------------------------------------------------------------- |
+| `preset`                | `'earth' \| 'mars' \| 'titan' \| string` | `'earth'` | Full rebake | Swapped live, no rebuild. Any name registered on `presets`.                 |
+| `atmosphere`            | partial `AtmosphereParams`               | —         | Full rebake | Merged onto the preset. Compared by value.                                  |
+| `turbidity`             | `number`                                 | `1`       | Full rebake | Scales Mie scattering, extinction and absorption. `0` turns Mie off.        |
+| `groundAlbedo`          | `number \| Vector3 \| {x,y,z}`           | preset    | Full rebake | Ground bounce in the multi-scatter LUT and the cube's lower half. By value. |
+| `multiScatteringFactor` | `number`                                 | preset    | Full rebake | Unreal `MultiScatteringFactor`; `1` is physical.                            |
+
+### Appearance
+
+| Prop                 | Type                                                               | Default     | Cost        | Notes                                                                                                                                                      |
+| -------------------- | ------------------------------------------------------------------ | ----------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `exposure`           | `number`                                                           | `40`        | Cube rebake | Sky luminance scale ([`ILLUMINANCE_IS_ONE`](./luts#the-illuminance_is_one-contract)).                                                                      |
+| `sunDisc`            | `boolean \| { visible, angularDiameter, edgeSoftness, intensity }` | `true`      | Uniform     | `angularDiameter` radians (≈0.00935), `edgeSoftness` fraction of the radius (`0.1`), `intensity` disc radiance (`20`), independent of the light. By value. |
+| `sunColor`           | `'neutral' \| 'bruneton' \| hex \| Color \| Vector3 \| [r,g,b]`    | `'neutral'` | Cube rebake | Colour of the sun as a light: tints the sky, haze, clouds, disc and `<SkySun>`. Hex is sRGB, arrays linear.                                                |
+| `skyLuminanceFactor` | `hex \| Color \| Vector3 \| [r,g,b]`                               | white       | Cube rebake | Unreal `SkyLuminanceFactor`: per-channel tint after any grade. Haze inherits it.                                                                           |
+| `grade`              | `SkyGrade \| name \| definition \| JSON \| null`                   | —           | Cube rebake | A [sky grade](../guides/sky-grades). An instance is kept by reference (edits apply live); the rest by value. Removing the prop clears a grade it set.      |
+| `mirrorBelowHorizon` | `boolean`                                                          | `false`     | Cube rebake | Bake a Y-mirror of the sky into the cube's lower half instead of lit ground (reflective floors).                                                           |
+
+### Haze and fog
+
+Uniforms read by `<SkyEffects>` (and by your own `applyHaze` / `applyFog`).
+They can be set before the effects exist.
+
+| Prop                | Type                                                 | Default                       | Notes                                                                 |
+| ------------------- | ---------------------------------------------------- | ----------------------------- | --------------------------------------------------------------------- |
+| `hazeStrength`      | `number`                                             | `1`                           | Multiplies in-scatter and AP alpha; `0` = no haze. Clouds use it too. |
+| `hazePolicy`        | `'auto' \| 'ap' \| 'raymarch'`                       | `'auto'`                      | See [Haze](../guides/haze#hazepolicy).                                |
+| `hazeAltitudeBlend` | `{ startKm?, endKm? }`                               | `{ startKm: 50, endKm: 100 }` | `'auto'` window from the AP LUT to raymarching. By value.             |
+| `apDistanceScale`   | `number`                                             | `1`                           | Unreal `AerialPerspectiveViewDistanceScale`: haze per metre.          |
+| `fog`               | `{ density, heightFalloff, baseHeight, maxOpacity }` | `FOG_DEFAULTS`                | Height-fog knobs, merged onto the defaults. By value.                 |
+
+### Instance access
+
+| Prop            | Type                                | Notes                                                                                 |
+| --------------- | ----------------------------------- | ------------------------------------------------------------------------------------- |
+| `ref`           | `Ref<Sky>`                          | The vanilla instance, `null` once disposed.                                           |
+| `onCreated`     | `(sky) => void`                     | Once per instance, after every prop has been applied and before its first frame.      |
+| `onGradeChange` | `(grade: SkyGrade \| null) => void` | Grade assignments and edits, including those made through the instance or the editor. |
+| `children`      | `ReactNode`                         | Rendered once the instance exists.                                                    |
+
+## Comparison semantics
+
+Object props are compared **structurally**, not by reference: plain objects
+and arrays by value, three's math types (`Vector3`, `Color`, ...) with
+`equals`, everything else (a `SkyGrade`, a material, a texture) by identity.
+So an inline object is fine:
+
+```tsx
+<Sky sunDirection={{ elevation: 12, azimuth: 200 }} atmosphere={{ miePhaseG: 0.7 }} />
+```
+
+A `Vector3` or `Color` mutated in place is detected too: the comparison runs
+against a snapshot taken when the value last changed.
+
+Removing a prop that has a default in `<Sky>` returns it to that default.
+`grade` clears a grade it set. The solar inputs keep their last value (see
+above).
+
+A setter called through the instance (`useSky().setExposure(10)`) holds until
+the matching prop changes, which re-applies the prop. Drive each setting from
+one place.
+
+## Lifecycle
+
+| Situation                  | Behaviour                                                                                                                                                                                                                                                                          |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Mount                      | An effect constructs the `Sky` from the props, attaches it with the requested roles and starts `compileAsync()`. Children render; every live prop is applied, then `onCreated` runs.                                                                                               |
+| Every frame                | Once `compileAsync()` has settled, `sky.update(camera, { planetCenter })` after R3F's `update` phase and before `render`. With haze or clouds mounted, `updateAerialPerspective()` too. While a bake or IBL refresh is pending, another frame is requested (`frameloop="demand"`). |
+| Construction prop change   | The old instance is disposed and a new one built in the same commit. Nothing renders against the disposed one; children remount and `useSky()` returns the new instance.                                                                                                           |
+| Unmount                    | `sky.dispose()`: detaches from the scene, removes the stars, frees the baker. The child components dispose the helpers they made.                                                                                                                                                  |
+| `StrictMode`               | Safe: the replayed effect disposes the first instance and builds a second; children only ever see the live one.                                                                                                                                                                    |
+| Suspense                   | Children render inside `<Suspense fallback={null}>` within `<Sky>`, so a child loading assets doesn't unmount or replay the sky.                                                                                                                                                   |
+| `<Activity mode="hidden">` | Hidden disposes the instance; shown builds a new one.                                                                                                                                                                                                                              |
+
+### Shader compilation
+
+The first bake needs a handful of shaders: the three LUT passes, the cube
+capture, the AP compute pass and the IBL prefilter. three compiles a shader it
+first meets during a draw synchronously, and Chrome compiles WebGPU shaders in
+its GPU process, so that would stall the first frame (on Windows, where each
+shader goes WGSL → HLSL → DXC, by a second or more). The sky compiles them in
+the background from construction; `<Sky>` skips its update until that
+settles. The sky therefore appears a few frames after mount, and no frame
+stalls on its shaders.
+
+### Who updates what
+
+`<Sky>` is the only caller of `attach`, `detach`, `update`,
+`updateAerialPerspective` and `dispose`. Don't call them yourself; use the
+props.

@@ -1,0 +1,40 @@
+---
+title: Editor
+description: SkyEditor — the @pmndrs/sky grade and atmosphere editor as a component.
+nav: 205
+---
+
+```tsx
+import { SkyEditor } from 'react-three-sky/editor'
+
+<Sky grade={grade}>
+  <SkyEditor open={editing} onCommit={({ grade }) => save(grade)} />
+</Sky>
+```
+
+Mounts `createSkyEditor` from `@pmndrs/sky/editor` over the live sky and
+drives it from the frame loop: `update(delta)` in the `input` phase, before
+the sky updates, and `render()` in the `finish` phase, after the scene. Must be
+inside `<Sky>`. The [Embedded Sky Editor guide](../guides/sky-editor) covers
+clock coordination, saving, input isolation and the embedded layout.
+
+| Prop                | Type                                    | Default      | Notes                                                                                   |
+| ------------------- | --------------------------------------- | ------------ | --------------------------------------------------------------------------------------- |
+| `open`              | `boolean`                               | `false`      | Opens or closes when it changes.                                                        |
+| `layout`            | `'floating' \| 'embedded'`              | `'floating'` | Rebuilds.                                                                               |
+| `container`         | `HTMLElement \| RefObject<HTMLElement>` | body         | Rebuilds. A ref is read when the editor is created.                                     |
+| `storageKey`        | `string`                                | —            | Opt-in local draft storage. Rebuilds.                                                   |
+| `capabilities`      | `{ ambient?, haze?, ... }`              | —            | Informational, read once.                                                               |
+| `onCommit`          | `(event) => void`                       | —            | A completed grade gesture, import, preset change, rename or undo/redo.                  |
+| `onSettingsCommit`  | `(event) => void`                       | —            | A committed physical settings control, with a detached snapshot.                        |
+| `onFocusChange`     | `(focused: boolean) => void`            | —            | Suspend your own input while the editor is focused.                                     |
+| `acquireSunControl` | `() => (() => void) \| false`           | —            | Pause your own sun writes and return a release function, or refuse.                     |
+| `ref`               | `Ref<SkyEditor>`                        | —            | The editor handle (`element`, `isOpen`, `followApp`, `getGradeJSON`, `loadGrade`, ...). |
+
+The latest callbacks are always called; adding or removing
+`acquireSunControl` rebuilds the editor. Its `requestRender` is the canvas's
+`invalidate`, so it works with `frameloop="demand"`.
+
+The editor writes the sky directly. A `<Sky>` prop re-applies its value when
+the prop changes, so author with the editor and save its output into your
+props.

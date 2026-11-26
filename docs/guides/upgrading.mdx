@@ -1,0 +1,103 @@
+---
+title: Upgrading
+description: Moving from @pmndrs/sky/react to react-three-sky, and the @pmndrs/sky version notes that affect a scene.
+nav: 110
+---
+
+## From `@pmndrs/sky/react`
+
+`@pmndrs/sky` ships its own small React entry (`<Sky>`, `useSky`,
+`<AutoHaze>`). This package replaces it with a component per helper and
+post-processing that runs on R3F alpha.6 and later.
+
+| `@pmndrs/sky/react`                                                                               | `react-three-sky`                                                                                                                      |
+| ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `import { Sky, useSky } from '@pmndrs/sky/react'`                                                 | `import { Sky, useSky } from 'react-three-sky'`                                                                                        |
+| `<AutoHaze />` (imports `useRenderPipeline` from `@react-three/fiber/webgpu`, removed in alpha.6) | `<SkyEffects />` from `react-three-sky/effects`, on `@react-three/tsl`                                                                 |
+| `<AutoHaze mode="fog" />`                                                                         | `<SkyEffects haze={false} fog />`                                                                                                      |
+| `<AutoHaze dither={false} />`                                                                     | `<SkyEffects dither={false} />`                                                                                                        |
+| `<AutoHaze policy strength altitudeBlend>` (read once)                                            | `<Sky hazePolicy hazeStrength hazeAltitudeBlend>` (live)                                                                               |
+| `<AutoHaze shadows={{ light }}>` + `sky.setHazeShadows(...)`                                      | `<SkyEffects haze={{ shadows: true }}>` (the latest `<SkySun>`), knobs live                                                            |
+| `<AutoHaze>` options read on first render only                                                    | `<SkyEffects>` rebuilds when a build option changes by value                                                                           |
+| `preset` rebuilds the instance                                                                    | `preset` swaps live (`setPreset`)                                                                                                      |
+| `atmosphere` merges onto current params; removing a key keeps it                                  | the atmosphere props are one group on the preset; removing a key or prop restores the preset                                           |
+| `sunDisc` typed `boolean`                                                                         | `boolean` or `{ visible, angularDiameter, edgeSoftness, intensity }`                                                                   |
+| `useSky()` returns `null` outside `<Sky>`                                                         | `useSky()` throws outside `<Sky>`; `useSkyOptional()` returns `null`                                                                   |
+| `SkyContextValue` with an `any` index signature                                                   | `useSky()` returns the fully typed vanilla `Sky`; `useSkyBaker()` the typed baker                                                      |
+| planet scale not supported                                                                        | `<Sky planetCenter>`                                                                                                                   |
+| no camera choice                                                                                  | `<Sky camera>`                                                                                                                         |
+| stars, sun, moon, ground through `useSky()` and your own effects                                  | `<SkyStars>`, `<SkySun>`, `<SkyMoon>`, `<SkyMoonlight>`, `<SkyAmbient>`, `<SkyGround>`, `<GroundedSkybox>`, `<SkyMesh>`, `<SkyHelper>` |
+| `createSkyEditor` by hand                                                                         | `<SkyEditor>` from `react-three-sky/editor`                                                                                            |
+| JSON-stringify prop comparison                                                                    | structural comparison: plain data by value, three math types with `equals`, in-place mutation detected                                 |
+| no clouds                                                                                         | `<SkyClouds>`                                                                                                                          |
+
+Props that a `<Sky>` default covers go back to it when removed; the solar
+inputs (`timeOfDay`, `latitude`, `dayOfYear`) keep their last value so that
+`sunDirection` alone is never overridden.
+
+`<SkyEffects>` owns the canvas's render pipeline like `<AutoHaze>` did:
+compose bloom, AO or FXAA through `before` / `after` instead of a second
+`useRenderPipeline`.
+
+## R3F v10 notes
+
+- `useRenderPipeline` moved from `@react-three/fiber/webgpu` to
+  `@react-three/tsl` in alpha.6; install it for the effects entry.
+- Enable shadows with `<Canvas renderer={{ shadows: true }}>`.
+- `useFrame` phases: `<Sky>` updates after `update` and before `render`;
+  `<SkyEditor>` uses `input` and `finish`. Camera controls that move the camera
+  in `update` (drei's `OrbitControls`) are seen by the sky in the same frame.
+
+## `@pmndrs/sky` versions
+
+The notes that change what an existing scene shows; the full list is in the
+[upstream changelog](https://github.com/pmndrs/sky/blob/main/CHANGELOG.md).
+
+### 0.5 → 0.6: looks are replaced by sky grades
+
+`setLook`, `setLookTrack` and `registerLook` are gone; [sky grades](./sky-grades)
+do the job per region of the dome, with a colour swap that keeps the channel
+average (the old one clipped saturated targets into bands) and gradients that
+can replace the sky outright.
+
+| 0.5                                               | 0.6 (`<Sky grade>`)                                                                                  |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `setLook({ stops, chroma, value, sunTint })`      | `gradientGrade(stops, { amount: chroma, replace: value })`; `sunTint` → the `sunward` / `glow` zones |
+| `setLook('ghibli-day')`, `setLookTrack('ghibli')` | `grade="storybook"`, or author your own                                                              |
+| `setLookTrack([{ elevation, look }, …])`          | `new SkyGrade([{ elevation, gradient: { stops, amount, replace } }, …])`                             |
+| look stop `at`: sin(elevation), −1…1              | gradient stop `at`: elevation in **degrees** (`asin(at) × 180 / π`)                                  |
+| `registerLook` / `registerLookTrack`              | `registerGrade(name, grade)`                                                                         |
+| React `look`, `lookTrack`, `lookTrackOverrides`   | React `grade`                                                                                        |
+
+### 0.4 → 0.5: three r186 and `compileAsync`
+
+three 0.186 is the floor. The sky compiles its passes in the background from
+construction; `<Sky>` waits for that before its first update, so no shader
+compiles synchronously inside a frame (on Windows that could hold the first
+frame for a second or more).
+
+### 0.3 → 0.4
+
+- **The sky is brighter**: the Sky-View LUT's samples are spaced
+  quadratically (Hillaire's variable sample count), about 15 % brighter overall
+  and 40 % near a low sun, now matching Bruneton's open sky. Noon no longer
+  whites out.
+- **East is on the right**: azimuths are compass azimuths, clockwise from
+  `north`.
+- **`<SkySun>` goes dark when the sun sets** (`horizonFade`).
+- **Stars**: sprites and a baked Milky Way instead of a blurry cube starfield
+  (see [Night sky](./night-sky)).
+- **Reflections update every frame** with the compute IBL prefilter.
+- **Exposure updates the background and reflections**.
+- **The live sky mesh draws after opaque geometry**.
+- **Haze is more accurate** near the camera and from altitude.
+- **`turbidity` is absolute**, against a turbidity-1 baseline.
+- **Haze setters work before haze exists**, which is how `<Sky>` props apply
+  before `<SkyEffects>` mounts.
+- **Attach roles**: the sky can leave `scene.environment` or the background
+  alone (`<Sky environment={false}>`).
+
+### three r187
+
+`@pmndrs/sky` 0.6 fails its shader warm-up on three 0.187; stay on 0.186.x
+(see [Installation](../getting-started/installation#three-0.187)).

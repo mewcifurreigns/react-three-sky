@@ -1,0 +1,14 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "..",
+    "types": ["vite/client", "node"],
+    "paths": {
+      "react-three-sky": ["../src/index.ts"],
+      "react-three-sky/effects": ["../src/effects/index.ts"],
+      "react-three-sky/editor": ["../src/editor/index.ts"]
+    }
+  },
+  "include": ["src", "../src", "vite.config.ts"]
+}

@@ -1,0 +1,137 @@
+---
+title: Your First Sky
+description: A sky, a sun with shadows, haze and a frame loop, in one component tree.
+nav: 2
+---
+
+This walks through the smallest useful scene: a `<Sky>` as both
+`scene.background` and `scene.environment` (IBL), a sun light with shadows,
+and haze on distant geometry.
+
+## The canvas
+
+```tsx
+import { Canvas } from '@react-three/fiber'
+import { OrbitControls } from '@react-three/drei'
+
+export function App() {
+  return (
+    <Canvas
+      renderer={{ antialias: true, shadows: true }}
+      camera={{ position: [8, 3, 10], fov: 55, near: 0.1, far: 200000 }}>
+      <Scene />
+      <OrbitControls target={[0, 1, 0]} maxPolarAngle={Math.PI / 2 - 0.02} />
+    </Canvas>
+  )
+}
+```
+
+R3F v10 creates and initialises the `WebGPURenderer`. A far plane of a few
+hundred kilometres lets distant terrain (and clouds) show their haze.
+
+## Add the sky
+
+```tsx
+import { Sky } from 'react-three-sky'
+
+function Scene() {
+  return (
+    <Sky preset="earth" timeOfDay={14.5} latitude={37.7} exposure={40}>
+      {/* sky-aware children go here */}
+    </Sky>
+  )
+}
+```
+
+`<Sky>` builds one vanilla `Sky` against the canvas renderer and attaches it:
+
+- `scene.background` gets the raw baked cube, the visible sky.
+- `scene.environment` gets its PMREM-filtered version, so every
+  `MeshStandardMaterial` / `MeshPhysicalMaterial` is lit and reflects the sky.
+
+Keep either slot for yourself with `background={false}` or
+`environment={false}` (an indoor HDRI under a procedural sky, say).
+
+The sky compiles its shaders in the background (`compileAsync`) and appears
+once they are ready, so the first frame never stalls on a shader compile.
+
+## Lights and ground
+
+```tsx
+import { Sky, SkyGround, SkySun } from 'react-three-sky'
+
+function Scene() {
+  const props = useRef<Group>(null)
+  return (
+    <>
+      <Sky timeOfDay={14.5}>
+        <SkySun shadowFit={props} />
+        <SkyGround size={2000} color="#4d5a40" />
+      </Sky>
+      <group ref={props}>
+        <mesh position={[0, 1, 0]} castShadow receiveShadow>
+          <sphereGeometry />
+          <meshStandardMaterial metalness={1} roughness={0.15} />
+        </mesh>
+      </group>
+    </>
+  )
+}
+```
+
+`<SkySun>` is a `DirectionalLight` that follows the sky's sun, fades out as
+the disc sets and tints with the sun colour. `shadowFit` keeps its shadow
+frustum fitted to your content (pass a group, not the whole scene) on every
+sun move. Scene content that doesn't need the sky can sit next to `<Sky>`.
+
+## Haze and dithering
+
+```tsx
+import { SkyEffects } from 'react-three-sky/effects'
+
+<Sky timeOfDay={14.5} hazeStrength={1}>
+  <SkySun shadowFit={props} />
+  <SkyGround size={12000} />
+  <SkyEffects />
+</Sky>
+```
+
+`<SkyEffects>` takes over the canvas's render pipeline: the scene pass, then
+aerial-perspective haze, then a dithered output transform that removes
+banding from dusk and night gradients. See the [Haze guide](../guides/haze).
+
+## The frame loop
+
+There is no loop to write. Every frame, after R3F's `update` phase (where
+camera controls move the camera) and before `render`, `<Sky>`:
+
+1. calls `sky.update(camera)`. That feeds the camera's altitude to the
+   Sky-View LUT and re-runs only the bake stages whose inputs changed. On a
+   frame where nothing changed this is a height comparison.
+2. refreshes the aerial-perspective volume (`updateAerialPerspective()`)
+   when haze or clouds use it. It depends on the camera transform, so it
+   runs every frame, outside the dirty flags.
+3. on a `frameloop="demand"` canvas, asks for another frame while a bake or
+   IBL refresh is pending.
+
+## Reacting to input
+
+Props are the interface. Each maps to a setter on the instance and costs
+only what that setter re-bakes:
+
+```tsx
+const [hour, setHour] = useState(16.2)
+<Sky timeOfDay={hour} latitude={51.5} exposure={35} />
+```
+
+Moving the sun re-bakes the Sky-View LUT, the cube and the IBL (about a
+millisecond); changing the atmosphere rebuilds every LUT; `hazeStrength` is
+a uniform write. The [`<Sky>` reference](../reference/sky) lists the cost of every
+prop.
+
+## Next
+
+- [Haze](../guides/haze): light shafts, policies, height fog.
+- [Clouds](../guides/clouds): a volumetric cloud layer.
+- [Night sky](../guides/night-sky): stars, Milky Way, moon.
+- [Sky grades](../guides/sky-grades): art-direct the sky through the day.

@@ -1,0 +1,150 @@
+---
+title: Effects
+description: SkyEffects — the sky's post-processing on R3F's WebGPU render pipeline, its props, composition callbacks and handle.
+nav: 202
+---
+
+```tsx
+import { SkyEffects } from 'react-three-sky/effects'
+```
+
+`<SkyEffects>` builds the canvas's render pipeline with `useRenderPipeline`
+from `@react-three/tsl`:
+
+```
+scene pass → before → haze → fog → clouds → after → dither
+```
+
+It must be inside `<Sky>`. It owns the canvas's pipeline, so compose other
+effects through `before` / `after` instead of a second `useRenderPipeline`.
+
+## Why not `@react-three/postprocessing`
+
+`postprocessing` and `@react-three/postprocessing` are built on
+`WebGLRenderer` and GLSL. R3F v10's `<Canvas>` renders with `WebGPURenderer`,
+and supports the WebGL libraries only on its `/legacy` canvas, where the sky
+can't run. The WebGPU equivalent is three's `RenderPipeline` with TSL nodes,
+and three ships the usual effects as TSL (`three/addons/tsl/display/`):
+`BloomNode`, `FXAANode`, `SMAANode`, `GTAONode`, `DepthOfFieldNode`,
+`TRAANode`, and more. Use them in `before` / `after`.
+
+## Props
+
+| Prop      | Type                             | Default | Notes                                                                                                   |
+| --------- | -------------------------------- | ------- | ------------------------------------------------------------------------------------------------------- |
+| `haze`    | `boolean \| SkyHazeConfig`       | `true`  | Aerial-perspective haze (`sky.applyHaze`). Needs `<Sky enableAerialPerspective>`.                       |
+| `fog`     | `boolean \| SkyFogConfig`        | `false` | Sky-coloured height fog (`sky.applyFog`), after haze.                                                   |
+| `dither`  | `boolean \| DitherOutputOptions` | `true`  | Tone-map, encode and dither the output (`ditherOutput`); turns the pipeline's own output transform off. |
+| `before`  | `SkyEffectsCompose`              | —       | On the scene colour, before haze.                                                                       |
+| `after`   | `SkyEffectsCompose`              | —       | After haze, fog and clouds, before dithering.                                                           |
+| `setup`   | `RenderPipelineSetupCallback`    | —       | Runs first: MRT on `passes.scenePass`, extra passes.                                                    |
+| `persist` | `boolean`                        | `false` | Keep the pipeline rendering after unmount until another owner takes over.                               |
+| `ref`     | `Ref<SkyEffectsHandle>`          | —       | `{ rebuild(), renderPipeline }`.                                                                        |
+
+`haze`, `fog` and `dither` are compiled into the graph. They are compared by
+value, and a change rebuilds the pipeline. The live knobs are elsewhere:
+
+| Knob                                                    | Where                 |
+| ------------------------------------------------------- | --------------------- |
+| strength, policy, altitude window, distance scale       | `<Sky>` haze props    |
+| fog density, falloff, base height, max opacity          | `<Sky fog>`           |
+| light-shaft samples, max distance, strength, resolution | `haze.shadows` (live) |
+| clouds                                                  | `<SkyClouds>`         |
+
+### `SkyHazeConfig`
+
+The build-time `applyHaze` options, plus `shadows`:
+
+| Option                   | Default        | Notes                                                                                |
+| ------------------------ | -------------- | ------------------------------------------------------------------------------------ |
+| `raymarchFallback`       | `true`         | `false` drops the raymarch path: much faster compile, for scenes within AP coverage. |
+| `raymarchSampleCount`    | `64`           | Samples per pixel on the raymarch path.                                              |
+| `apRefineSteps`          | `4`            | Slice refinement above ~1 km; `0` turns it off.                                      |
+| `useCameraFar`           | auto           | View-Z secondary sky test; on when `camera.far > 1e6`.                               |
+| `logarithmicDepthBuffer` | the renderer's | Must match the renderer; set for you.                                                |
+| `includeSkyCubeBlend`    | `false`        | Legacy sky-cube blend.                                                               |
+| `debugMode`              | —              | Diagnostic views; see [Haze: debugging](../guides/haze#debugging).                   |
+| `shadows`                | —              | `true` or `SkyHazeShadows`: [light shafts](../guides/haze#light-shafts).             |
+
+### `SkyHazeShadows`
+
+| Option        | Default           | Live | Notes                                                                         |
+| ------------- | ----------------- | ---- | ----------------------------------------------------------------------------- |
+| `light`       | latest `<SkySun>` | no   | `DirectionalLight`, vanilla `SkySun`, or a ref to either; needs `castShadow`. |
+| `samples`     | `32`              | yes  | March steps per pixel inside the shadow frustum.                              |
+| `maxDistance` | `20000`           | yes  | Metres from the camera beyond which nothing is marched.                       |
+| `strength`    | `1`               | yes  | Multiplier on the removed in-scatter; `0` skips the march.                    |
+| `resolution`  | `0.5`             | yes  | March resolution vs the drawing buffer.                                       |
+
+Haze compiles once with its light. While the light isn't there yet (a
+`<SkySun>` or a ref fills in a commit or two after mount), the pipeline is
+built without haze. After one second without a light it builds haze without
+shafts and logs a warning.
+
+### `SkyFogConfig`
+
+| Option                   | Default        | Notes                                      |
+| ------------------------ | -------------- | ------------------------------------------ |
+| `nightBlur`              | `0.4`          | PMREM roughness of the night fog colour.   |
+| `logarithmicDepthBuffer` | the renderer's |                                            |
+| `debugMode`              | —              | `'fog-amount'`, `'fog-color'`, `'is-sky'`. |
+
+### `DitherOutputOptions`
+
+| Option     | Default | Notes                                      |
+| ---------- | ------- | ------------------------------------------ |
+| `bits`     | `8`     | Bit depth of the canvas.                   |
+| `strength` | `1`     | Noise amplitude in least-significant bits. |
+
+## Composition callbacks
+
+```ts
+type SkyEffectsCompose = (color: SkyColorNode, state: SkyEffectsState) => SkyColorNode
+type SkyEffectsState = RenderPipelineCallbackState & { sky: Sky }
+```
+
+`color` is the RGBA colour node so far; return the next one. `state` is R3F's
+pipeline state (`renderPipeline`, `passes.scenePass`, `camera`, `scene`, ...)
+plus the vanilla `sky`.
+
+```tsx
+import { bloom } from 'three/addons/tsl/display/BloomNode.js'
+import { fxaa } from 'three/addons/tsl/display/FXAANode.js'
+
+<SkyEffects
+  after={(color) => {
+    const withBloom = color.add(bloom(color, 0.15, 0.4, 0.9))
+    return fxaa(withBloom)
+  }}
+/>
+```
+
+Callbacks are read when the pipeline builds. A new function on every render
+doesn't rebuild it; when what a callback does changes, call
+`ref.current.rebuild()`.
+
+## Handle
+
+```ts
+interface SkyEffectsHandle {
+  rebuild(): void // re-run the callbacks against a fresh scene pass
+  readonly renderPipeline: RenderPipeline | null
+}
+```
+
+## Lifecycle
+
+- **Mount:** the pipeline is built once the canvas has one; `<Sky>` starts
+  refreshing the AP volume each frame once haze is applied.
+- **Build option change:** one rebuild, in the same frame.
+- **Clouds:** mounting, unmounting, or changing a build option of `<SkyClouds>`
+  rebuilds; its live props don't.
+- **Unmount:** rendering goes back to the canvas's default; the AP refresh
+  stops; the clouds' render targets are freed once the pipeline has handed
+  over (half a second later). With `persist`, the pipeline keeps rendering.
+
+## Types
+
+`SkyEffectsProps`, `SkyEffectsHandle`, `SkyEffectsState`, `SkyEffectsCompose`,
+`SkyColorNode`, `SkyHazeConfig`, `SkyHazeShadows`, `SkyFogConfig` and
+`HazeShadowLight` are exported from `react-three-sky/effects`.

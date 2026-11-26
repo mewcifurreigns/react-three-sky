@@ -1,0 +1,89 @@
+name: docs
+
+# One GitHub Pages site: the pmndrs/docs MDX site (docs/) at the root, the
+# Storybook under /storybook/ and the example app under /example/.
+#
+# The docs step runs the same command as pmndrs/docs' reusable workflow
+# (`npx @pmndrs/docs@4 build <mdx> out --format website`), as a step of this
+# job so the other builds can be merged into the same Pages artifact.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # @pmndrs/docs v4 needs Node >= 20.9.
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - id: configurepages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - name: Build docs site
+        run: npx -y @pmndrs/docs@4 build docs out --format website
+        env:
+          NEXT_PUBLIC_LIBNAME: react-three-sky
+          NEXT_PUBLIC_LIBNAME_SHORT: sky
+          BASE_PATH: ${{ steps.configurepages.outputs.base_path }}
+          HOME_REDIRECT: /getting-started/introduction
+          MDX_BASEURL: https://github.com/${{ github.repository }}/raw/${{ github.ref_name }}/docs
+          SOURCECODE_BASEURL: https://github.com/${{ github.repository }}/tree/${{ github.ref_name }}
+          EDIT_BASEURL: https://github.com/${{ github.repository }}/edit/${{ github.ref_name }}/docs
+          NEXT_PUBLIC_URL: ${{ steps.configurepages.outputs.base_url }}
+          ICON: 🌅
+          GITHUB: ${{ github.repository }}
+          DISCORD: https://discord.gg/poimandres
+          CONTRIBUTORS_PAT: ${{ secrets.GITHUB_TOKEN }}
+
+      # Storybook uses relative asset URLs, so it works under any sub-path.
+      - name: Build Storybook
+        run: npm run build:storybook
+
+      - name: Build example
+        run: npx vite build example --base "${{ steps.configurepages.outputs.base_path }}/example/"
+
+      - name: Merge into the docs output
+        run: |
+          set -ex
+          test -d out
+          mkdir -p out/storybook out/example
+          cp -r storybook-static/. out/storybook/
+          cp -r example/dist/. out/example/
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: out
+
+  deploy:
+    runs-on: ubuntu-latest
+    needs: build
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

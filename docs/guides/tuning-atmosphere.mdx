@@ -1,0 +1,189 @@
+---
+title: Tuning the atmosphere
+description: Presets, the shortcut scalars, the AtmosphereParams shape, sun colour and the Unreal-parity knobs.
+nav: 105
+---
+
+Everything about how the sky looks (planet size, Rayleigh and Mie scattering,
+ozone absorption, ground albedo) lives in one `AtmosphereParams` object. This
+guide covers the presets, the fastest paths to a custom look, and the shape.
+
+## Three ways to change the atmosphere
+
+From coarsest to most precise, all props of `<Sky>`:
+
+1. **Presets**: `preset="earth" | "mars" | "titan"`, or any name registered
+   on `presets`. Swapped live, no rebuild.
+2. **Shortcut scalars**: `turbidity`, `groundAlbedo`, `multiScatteringFactor`.
+3. **Direct overrides**: `atmosphere={{ ...partial AtmosphereParams }}`.
+
+They form **one group**. Whenever any of them changes, `<Sky>` re-applies the
+whole group on top of the preset, in a fixed order:
+
+```
+setPreset(preset) → setAtmosphere(atmosphere) → setGroundAlbedo → setMultiScatteringFactor → setTurbidity(turbidity)
+```
+
+So the result depends only on the current props: removing a key from
+`atmosphere`, or removing a prop, restores the preset's value. (The vanilla
+`setAtmosphere` merges onto whatever is current; the props don't accumulate.)
+
+A change in this group rebuilds every LUT (Transmittance → MultiScatter →
+Sky-View → cube → IBL) on the next frame. That is the most expensive path in
+the pipeline: fine for a GUI tweak or a preset switch, not for every frame.
+Values that didn't change cost nothing, and inline objects are compared by
+value.
+
+## Presets
+
+| Preset  | Planet radius | Shell  | Look                                                                                                                                          |
+| ------- | ------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `earth` | 6360 km       | 100 km | Hillaire 2020 / Bruneton reference values (`EARTH`)                                                                                           |
+| `mars`  | 3389.5 km     | ~60 km | Thin CO₂ air, dust-dominated butterscotch day sky, no ozone. Matches published renders, not a radiative model.                                |
+| `titan` | 2575 km       | 200 km | Thick orange tholin haze, very forward-scattering Mie (`miePhaseG` 0.85), negligible Rayleigh, no ozone. Shell clamped from the real ~600 km. |
+
+```tsx
+import { presets } from '@pmndrs/sky'
+
+const names = Object.keys(presets) // for a picker
+<Sky preset="mars" />
+```
+
+`presets` is a plain record of `AtmosphereParams`; each non-Earth preset is
+`mergeAtmosphereParams(EARTH, overrides)`. To register your own, add it to
+`presets` before the sky reads it: `presets.dune = mergeAtmosphereParams(EARTH, { ... })`,
+then `<Sky preset="dune">`.
+
+## Shortcut scalars
+
+### `turbidity`
+
+```tsx
+<Sky turbidity={1.5} />
+```
+
+A multiplier on Mie scattering, extinction and absorption together: raise it
+for a hazier, dustier sky, lower it toward `0` for a clear one (Mie off). It
+is absolute, against a turbidity-1 baseline: the preset's Mie values, or the
+Mie fields you set in `atmosphere`. Because `<Sky>` applies it after
+`atmosphere`, `<Sky atmosphere={{ mieScattering: [...] }} turbidity={2} />` is
+always twice that Mie scattering, whichever prop changed last.
+
+### `groundAlbedo`
+
+```tsx
+<Sky groundAlbedo={0.1} />               // grey
+<Sky groundAlbedo={{ x: 0.12, y: 0.1, z: 0.06 }} /> // tinted
+```
+
+The ground bounce in the multi-scatter LUT, and the cube's lower hemisphere.
+It brightens the sky near the horizon and tints downward-facing IBL. Keep it
+low. The default is `0.1`, Bruneton's value; Hillaire's demo uses `0`.
+Hillaire's multi-scatter approximation treats the sunlit-ground bounce as
+isotropic, so a horizontal ray collects it over hundreds of kilometres:
+against Bruneton's model the last few degrees above the horizon read about 2×
+at `0.1` and 3–5× at `0.3`, with the whole sky 30–40 % too bright at `0.3`.
+Use `0` for the cleanest horizon, `0.1` for Bruneton-like brightness.
+
+### `multiScatteringFactor`
+
+Unreal's `MultiScatteringFactor`: a gain on multiple scattering, `1` physical.
+It feeds the LUT bake, so set it once with the preset.
+
+## Sun colour
+
+The sky is computed for a white sun. `sunColor` is the colour of the sun as a
+light source and tints everything it lights: the sky, the haze, the clouds,
+the sun disc and every `<SkySun>`.
+
+```tsx
+<Sky sunColor="neutral" />      // white, the default; Hillaire's reference
+<Sky sunColor="bruneton" />     // (0.797, 1.0, 1.033): Bruneton's solar spectrum, a more cyan sky
+<Sky sunColor={[1, 0.95, 0.9]} /> // linear RGB
+<Sky sunColor="#fff4e0" />      // sRGB hex
+```
+
+A change re-bakes the cube and IBL only, like a sun move. The names are
+exported as `SUN_COLORS`. A `<SkySun color>` multiplies it.
+
+`sunColor` is not `skyLuminanceFactor`: that is a tint on the sky and haze
+after any grade, and leaves the sun disc and light alone.
+
+## Unreal-parity knobs
+
+For porting a sky from Unreal's SkyAtmosphere:
+
+| Unreal                               | Prop                    | Cost               |
+| ------------------------------------ | ----------------------- | ------------------ |
+| `MultiScatteringFactor`              | `multiScatteringFactor` | LUT rebuild        |
+| `SkyLuminanceFactor`                 | `skyLuminanceFactor`    | cube re-bake       |
+| `AerialPerspectiveViewDistanceScale` | `apDistanceScale`       | none (sample-time) |
+
+Unreal's `TransmittanceMinLightElevationAngle` is deliberately absent: it
+clamps the sun _light's_ transmittance colour, and `<SkySun>` takes its colour
+from `sunColor` (unless `physical`), so there is nothing to clamp.
+
+## Exposure
+
+`exposure` (default `40`) scales the sky's luminance. The LUTs store sky
+response for a sun of illuminance 1 ([LUTs](../reference/luts#the-illuminance_is_one-contract)),
+so this is a display convention, not a physical constant. Under ACES at
+`toneMappingExposure 0.5` the default reads brighter than Bruneton's look;
+`exposure={24}` matches it. A change re-bakes the cube and IBL.
+
+## `AtmosphereParams`
+
+Units: kilometres for radii, `1/km` for coefficients. Vector fields accept a
+`Vector3`, `{ x, y, z }` or `[x, y, z]`.
+
+```ts
+interface AtmosphereParams {
+  // Planet and atmosphere geometry (km)
+  bottomRadius: number
+  topRadius: number
+
+  // Rayleigh (air molecules: blue sky)
+  rayleighScattering: Vector3 // 1/km
+  rayleighDensityExpScale: number // 1/km, density = exp(scale * altitude)
+
+  // Mie (aerosols, dust, haze)
+  mieScattering: Vector3
+  mieExtinction: Vector3
+  mieAbsorption: Vector3 // extinction − scattering
+  miePhaseG: number // asymmetry, −1..1
+  mieDensityExpScale: number
+
+  // Ozone absorption: Bruneton's tent, two linear segments
+  absorptionExtinction: Vector3
+  absorptionDensity0LayerWidth: number // km, where the tent switches segments
+  absorptionDensity0ConstantTerm: number
+  absorptionDensity0LinearTerm: number
+  absorptionDensity1ConstantTerm: number
+  absorptionDensity1LinearTerm: number
+
+  groundAlbedo: Vector3 // 0.1
+  multiScatteringFactor: number // 1
+  sunAngularRadius: number // radians; sizes the sun disc
+}
+```
+
+The `ozone*` fields and `sunIlluminance` are deprecated: no shader reads them.
+Use `absorption*` for ozone, and `exposure` / `sunColor` for the sun.
+
+## Fictional atmospheres
+
+There is no separate custom-preset mechanism; `atmosphere` on the nearest
+preset covers it:
+
+```tsx
+<Sky
+  preset="earth"
+  atmosphere={{
+    rayleighScattering: [0.01, 0.005, 0.002], // amber, red-shifted sky
+    miePhaseG: 0.9, // strongly forward-scattering haze
+  }}
+  turbidity={2}
+/>
+```
+
+For art direction beyond the physics, see [Sky grades](./sky-grades).

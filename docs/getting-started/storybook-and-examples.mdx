@@ -1,0 +1,76 @@
+---
+title: Storybook, examples and development
+description: Live stories for every component, the example app, and the project's scripts and tests.
+nav: 3
+---
+
+## Storybook
+
+The [Storybook](../storybook/) has a story for every component, with a
+control for every prop. It needs a browser with WebGPU.
+
+| Section       | Stories                                                                                                                                     |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Sky           | Playground (every `<Sky>` prop), sunrise, midday, direct sun, tuned atmosphere, Mars, Titan, grades, mirror, luminance factor, planet scale |
+| Lighting      | `SkySun` (default, physical, low sun, sunset), `SkyAmbient` (dusk, day fill)                                                                |
+| Scene         | `SkyGround` (plane, reflective, sphere), `GroundedSkybox`, `SkyMesh`                                                                        |
+| Night         | `SkyStars` (night, twilight, southern), `SkyMoon` (full, crescent, placed, daytime), `SkyMoonlight`                                         |
+| Effects       | `SkyEffects`: haze, height fog, light shafts, distance scale, bloom, no dither                                                              |
+| Clouds        | `SkyClouds`: afternoon, sunset, overcast, wisps, above the clouds, orbit, no temporal                                                       |
+| Tools / Debug | `SkyEditor`, `SkyHelper`                                                                                                                    |
+
+Shader compilation is the slow part of opening a story: give the first one a
+few seconds.
+
+## Example app
+
+`example/` is a full scene with [leva](https://github.com/pmndrs/leva)
+panels for the sky, haze, night and clouds:
+
+```bash
+npm run dev
+```
+
+A built copy is published with these docs at [example](../example/).
+
+## Scripts
+
+| Script                    | Does                                                  |
+| ------------------------- | ----------------------------------------------------- |
+| `npm run build`           | Compiles `src/` to `dist/` (JS and declarations)      |
+| `npm test`                | Runs the unit and component tests (Vitest, jsdom)     |
+| `npm run typecheck`       | Type-checks the library, example, tests and stories   |
+| `npm run lint`            | ESLint, including the React hooks rules               |
+| `npm run format`          | Prettier check                                        |
+| `npm run storybook`       | Storybook dev server on port 6006                     |
+| `npm run build:storybook` | Static Storybook in `storybook-static/`               |
+| `npm run docs`            | Builds this site into `out/` with the pmndrs/docs CLI |
+| `npm run dev`             | The example app                                       |
+
+## Tests
+
+The tests run without a GPU. `@react-three/fiber` and `@react-three/tsl` are
+replaced by small stand-ins (`test/mocks/`) that run the same hooks
+(`useThree`, `useFrame`, `useRenderPipeline`) and let a test step the frame
+loop; the vanilla `Sky` is replaced by a recording fake (`test/fakes.ts`).
+That covers what the bindings are responsible for:
+
+- `<Sky>`: construction props rebuild, live props call their setters without
+  rebuilding, inline objects don't re-apply, the atmosphere group's order,
+  the sun-input precedence, grade ownership, `onCreated` after the setters,
+  the frame phase, waiting for `compileAsync`, the aerial-perspective refresh
+  and `StrictMode`.
+- Every helper component: what it creates, which props are live and which
+  rebuild, shadow settings and fitting, and disposal (including materials
+  that stay the caller's).
+- `<SkyEffects>`: the stage order, turning stages off, rebuilding only on a
+  build option that changed by value, light shafts with the registered sun,
+  the wait for a shadow light and its timeout, and delayed disposal.
+- `<SkyClouds>`, `<SkyEditor>` and the listener hooks.
+- The cloud model on the CPU: coverage calibration, `CloudLayer` uniforms and
+  wind, and the noise volumes (ref-counting, upload on completion, seamless
+  tiling, determinism).
+- The public exports of each entry point.
+
+The shaders themselves (sky, haze, clouds) need a real WebGPU device and are
+checked visually in Storybook and the example app.

@@ -1,0 +1,108 @@
+---
+title: Grade editor workflow
+description: Author a sky grade in the split-screen editor, save it, and load it in your app.
+nav: 107
+---
+
+This page is the workflow: open the editor over your scene, author a grade
+across the day, save it, and load it. For what a grade _is_, see
+[Sky grades](./sky-grades); for every editor prop, see
+[Embedded Sky Editor](./sky-editor).
+
+## Open it
+
+```tsx
+import { SkyEditor } from 'react-three-sky/editor'
+
+function Scene() {
+  const [editing, setEditing] = useState(true)
+  return (
+    <Sky timeOfDay={18}>
+      <SkySun />
+      <SkyAmbient />
+      <SkyStars />
+      <SkyEffects />
+      <SkyEditor open={editing} onCommit={({ grade }) => console.log(grade)} />
+    </Sky>
+  )
+}
+```
+
+The [Storybook](../storybook/?path=/story/tools-skyeditor--open) has it open
+over a scene with haze. It needs a browser with WebGPU.
+
+## The layout
+
+The editor floats over the canvas: drag its title bar to move it, resize it
+from the corner, close it and reopen it with `open`.
+
+| Area                   | What it does                                                                                                             |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Toolbar                | Grade name, undo/redo, Physical comparison, Load, Save grade, Copy JSON                                                  |
+| Solar controls         | Follow the app's sun, scrub time or manual elevation, play the day                                                       |
+| Timeline               | Sun elevation, twilight marks, zenith / sun-side / away swatches, keyframes and the playhead                             |
+| Grade tab              | Flattened dome preview with guides and zone picking, next to the keyframe inspector                                      |
+| Sun and Atmosphere tab | Preset, exposure, turbidity, albedo, multi-scattering, sun colour and disc, latitude, date, north, advanced coefficients |
+
+The dome has four modes: **Split** (physical | graded), **Graded**,
+**Physical**, and **Grade only** (the grade on flat grey). **Zone guides**
+show the horizon / zenith boundary, the directional zone widths and the sun
+glow. The **Physical** toggle bypasses the grade everywhere for comparison;
+export still uses the authored grade.
+
+## Authoring a grade
+
+1. **Pick a starting point** from **Preset**: a built-in grade (`storybook`,
+   `blue-night`), a fixed gradient, a tinted gradient that keeps the physical
+   light, a solid colour, or **Physical** (no keyframes).
+2. **Scrub to a time that looks wrong**: drag the timeline, use the time
+   slider, ← / → (⇧ for bigger steps), or play the day with Space.
+3. **Edit.** On a keyframe, the panel edits it. Between keyframes it shows
+   what the grade does there, and the first edit adds a keyframe at the
+   playhead. A one-keyframe grade holds all day, so the editor edits that
+   keyframe wherever the playhead is; press `K` to add a second one and make
+   the sky follow the time of day.
+4. **Find the zone** by clicking the sky in the dome view: the inspector
+   scrolls to that zone and flashes it.
+5. **Compare** with `B` (or **Physical**) to flip to the physical sky.
+6. **Check the night.** Scrub below −6°: the night fill keeps the sky blue
+   instead of black, and ambient keyed on the same keyframes lights the scene
+   (with a `<SkyAmbient>` mounted).
+
+Keyframes: click to jump, drag to move (⇧ snaps to whole degrees),
+double-click empty timeline to add, ⌫ to delete. Double-click a slider to
+reset it. Undo / redo is ⌘Z / ⇧⌘Z (Ctrl on Windows and Linux). Shortcuts act
+while the editor is focused and don't interfere with text fields.
+
+## Getting the grade into your app
+
+**Save grade** downloads `<name>.json`; **Copy JSON** puts the same text on
+the clipboard. Any bundler imports JSON:
+
+```tsx
+import dusk from './dusk.json'
+
+<Sky timeOfDay={19} grade={dusk}>
+  <SkyAmbient /> {/* follows the grade's ambient keyframes */}
+  <SkyEffects /> {/* dithers dusk and night gradients */}
+</Sky>
+```
+
+Or save as you go with `onCommit`, which fires once per completed grade
+gesture, import, preset change, rename or undo/redo:
+
+```tsx
+<SkyEditor open onCommit={({ grade }) => saveToProject(grade)} />
+```
+
+The grade file holds colour authoring only. Physical settings (preset,
+exposure, turbidity, sun) come through `onSettingsCommit`; store them and
+feed them back as `<Sky>` props.
+
+## Props versus the editor
+
+The editor writes the sky directly (`setGrade`, `setTimeOfDay`, ...). A
+`<Sky>` prop re-applies its value only when the prop changes, so while you
+author, the editor's changes hold. When you are done, save what the callbacks
+report into your props; otherwise the next change of that prop overwrites the
+edit.

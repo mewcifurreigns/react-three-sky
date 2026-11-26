@@ -1,0 +1,103 @@
+---
+title: Vanilla access
+description: The @pmndrs/sky instance behind Sky — getters, methods without a prop, the helper factories, and exports worth knowing.
+nav: 206
+---
+
+`useSky()` returns the vanilla `Sky` from `@pmndrs/sky`, typed. Most of its
+surface has a prop or a component; this page lists what that maps to, and
+what is only on the instance.
+
+## Getters
+
+| Getter                                | Returns                                                                                                             |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `sky.texture`                         | The raw baked cube: what `scene.background` is set to.                                                              |
+| `sky.environmentTexture`              | The PMREM-filtered cube: what `scene.environment` is set to.                                                        |
+| `sky.aerialPerspectiveTexture`        | The 3D AP LUT, or `null` with `enableAerialPerspective={false}`.                                                    |
+| `sky.mesh`                            | The baker's internal `SkyAtmosphereMesh`, in the baker's private scene (not yours; use `<SkyMesh>` for a live one). |
+| `sky.sunElevation` / `sky.sunAzimuth` | The current sun direction in degrees.                                                                               |
+| `sky.north`                           | The heading of north in degrees, clockwise from +Z.                                                                 |
+| `sky.stars`                           | The `SkyNight` while `<SkyStars>` is mounted, else `null`.                                                          |
+| `sky.grade`                           | The assigned `SkyGrade`, or `null`.                                                                                 |
+| `sky.state`                           | `'detached'`, `'attached'` or `'disposed'`. `sky.baker` throws once disposed.                                       |
+| `sky.needsUpdate`                     | A bake or IBL refresh is pending.                                                                                   |
+| `sky.baker`                           | The [`SkyAtmosphereBaker`](./baker); typed through `useSkyBaker()`.                                                 |
+
+## Methods and their props
+
+| Vanilla                                                                                                       | In React                                                                                     |
+| ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `new Sky(renderer, options)`                                                                                  | `<Sky>` construction props                                                                   |
+| `attach(scene, { background, environment })` / `detach()` / `dispose()`                                       | `<Sky background environment>`, mount / unmount                                              |
+| `compileAsync()`                                                                                              | awaited by `<Sky>`                                                                           |
+| `update(camera, { planetCenter })`                                                                            | every frame, `<Sky camera planetCenter>`                                                     |
+| `updateAerialPerspective()`                                                                                   | every frame while haze or clouds are mounted                                                 |
+| `setTimeOfDay` / `setLatitude` / `setDayOfYear` / `setSunDirection` / `setNorth`                              | `timeOfDay`, `latitude`, `dayOfYear`, `sunDirection`, `north`                                |
+| `setPreset` / `setAtmosphere` / `setTurbidity` / `setGroundAlbedo` / `setMultiScatteringFactor`               | `preset`, `atmosphere`, `turbidity`, `groundAlbedo`, `multiScatteringFactor`                 |
+| `setExposure` / `setSunDisc` / `setSunColor` / `setSkyLuminanceFactor` / `setGrade` / `setMirrorBelowHorizon` | the matching props                                                                           |
+| `onGradeChange(fn)`                                                                                           | `<Sky onGradeChange>`                                                                        |
+| `setHazeStrength` / `setHazePolicy` / `setHazeAltitudeBlend` / `setAerialPerspectiveDistanceScale` / `setFog` | `hazeStrength`, `hazePolicy`, `hazeAltitudeBlend`, `apDistanceScale`, `fog`                  |
+| `applyHaze(color, options)` / `applyFog(color, options)` / `setHazeShadows`                                   | `<SkyEffects haze fog>`                                                                      |
+| `createSun` / `createMoon` / `createMoonlight` / `createAmbient` / `createGround` / `createGroundedSkybox`    | `<SkySun>`, `<SkyMoon>`, `<SkyMoonlight>`, `<SkyAmbient>`, `<SkyGround>`, `<GroundedSkybox>` |
+| `enableStars(options)` / `disableStars()` / `setStarsIntensity(n)`                                            | `<SkyStars>`                                                                                 |
+| `baker.createSkyMesh(options)`                                                                                | `<SkyMesh>`                                                                                  |
+| `new SkyHelper(sky, { size })`                                                                                | `<SkyHelper>`                                                                                |
+| `createSkyEditor(options)` (`@pmndrs/sky/editor`)                                                             | `<SkyEditor>`                                                                                |
+
+### Only on the instance
+
+| Method               | Use                                                                                                   |
+| -------------------- | ----------------------------------------------------------------------------------------------------- |
+| `flushEnvironment()` | Finish any throttled or time-sliced IBL refresh now (screenshots, hard cuts). Returns the sky.        |
+| `getSettings()`      | A typed, detached snapshot of the physical settings (sun, atmosphere, appearance), e.g. to save them. |
+
+```tsx
+const sky = useSky()
+const save = () => localStorage.setItem('sky', JSON.stringify(sky.getSettings()))
+```
+
+## Helpers made by hand
+
+The components cover every helper factory. If you create one yourself
+(`sky.createSun(...)` in an effect), dispose it in the effect's cleanup:
+`sky.dispose()` doesn't dispose helpers, and a rebuild of `<Sky>` remounts your
+component against the new instance anyway.
+
+```tsx
+function CustomSun() {
+  const sky = useSky()
+  const scene = useThree((s) => s.scene)
+  useEffect(() => {
+    const sun = sky.createSun({ intensity: 3 }).attach(scene)
+    return () => sun.dispose()
+  }, [sky, scene])
+  return null
+}
+```
+
+## Exports worth knowing (`@pmndrs/sky`)
+
+| Export                                                                                                                                                         | What                                                                   |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `presets`, `EARTH`, `resolvePreset`, `mergeAtmosphereParams`                                                                                                   | Atmosphere presets and merging ([Tuning](../guides/tuning-atmosphere)) |
+| `SUN_COLORS`                                                                                                                                                   | Named sun colours                                                      |
+| `FOG_DEFAULTS`, `fogOpticalDepth`, `fogOpacity`                                                                                                                | Fog defaults and its CPU twin                                          |
+| `HAZE_SHADOW_DEFAULTS`                                                                                                                                         | Light-shaft defaults                                                   |
+| `ditherOutput`                                                                                                                                                 | The dithered output transform                                          |
+| `SkyGrade`, `registerGrade`, `resolveGrade`, `grades`, `gradientGrade`, `horizonToZenith`, `solidSky`, `SkyGradePreview`, `gradeZoneWeights`, `MAX_GRADE_KEYS` | [Sky grades](../guides/sky-grades)                                     |
+| `solarPosition`, `solarEquatorial`, `localSiderealTime`                                                                                                        | The solar model                                                        |
+| `generateStarCatalog`, `generateMilkyWayTexture`                                                                                                               | Night-sky data                                                         |
+| `SKY_RENDER_ORDER`                                                                                                                                             | Render order of a live sky mesh                                        |
+| `LUT_RESOLUTIONS`, the LUT classes, `SkyAtmosphereBaker`                                                                                                       | [LUTs](./luts), [Baker](./baker)                                       |
+
+## Types re-exported here
+
+`react-three-sky` exports type aliases for the vanilla shapes it accepts:
+`SkyInstance`, `SkyBaker`, `SkyPreset`, `SkyQuality`, `HazePolicy`,
+`SunDirection`, `SunDiscOptions`, `SunColor`, `SkyLuminanceFactor`,
+`SkyGradeProp`, `AtmosphereInput`, `GroundAlbedo`, `HazeAltitudeBlend`,
+`ApplyHazeOptions`, `SkySunOptions`, `SkyGroundOptions`, `SkyMoonOptions`,
+`GroundedSkyboxOptions`, `ShadowCameraBounds`, `ShadowFitTarget`,
+`ShadowSettings`, `CelestialDirection`, `Vector3Like`, and every component's
+props type.

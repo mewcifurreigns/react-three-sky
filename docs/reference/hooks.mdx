@@ -1,0 +1,89 @@
+---
+title: Hooks
+description: useSky, useSkyOptional, useSkyBaker, useSkySun, useSunListener and useBakeListener.
+nav: 204
+---
+
+```tsx
+import { useSky, useSkyOptional, useSkyBaker, useSkySun, useSunListener, useBakeListener } from 'react-three-sky'
+```
+
+All of them read the nearest `<Sky>`.
+
+| Hook                  | Returns / does                                                                                  |
+| --------------------- | ----------------------------------------------------------------------------------------------- |
+| `useSky()`            | The vanilla `Sky` instance. Throws outside `<Sky>`.                                             |
+| `useSkyOptional()`    | The instance, or `null` outside `<Sky>`.                                                        |
+| `useSkyBaker()`       | `sky.baker`, typed as `SkyAtmosphereBaker` (untyped on the vanilla `Sky`).                      |
+| `useSkySun()`         | The most recently mounted `<SkySun>`'s vanilla `SkySun`, or `null`. Re-renders when it changes. |
+| `useSunListener(fn)`  | Calls `fn(sunDirection)` once on mount and on every sun move. No re-render.                     |
+| `useBakeListener(fn)` | Calls `fn()` after every cube bake. No re-render.                                               |
+
+## `useSky()`
+
+```tsx
+function Screenshot() {
+  const sky = useSky()
+  return (
+    <button
+      onClick={() => {
+        sky.flushEnvironment()
+        capture()
+      }}>
+      Capture
+    </button>
+  )
+}
+```
+
+Fully typed: the [vanilla API](./vanilla) is available without casts. The
+instance is stable until a construction prop of `<Sky>` changes; the subtree
+then remounts against the new one, so a value captured in an effect never
+outlives the instance it came from.
+
+A setter called through the instance holds until the matching `<Sky>` prop
+changes, which re-applies the prop. Drive each setting from one place. Don't
+call `attach`, `detach`, `update` or `dispose`: `<Sky>` owns those.
+
+## `useSkyBaker()`
+
+The `SkyAtmosphereBaker` behind the sky: LUT textures, the atmosphere
+parameters, camera frame readback, `createSkyMesh`, listeners. See
+[Baker](./baker).
+
+```tsx
+const baker = useSkyBaker()
+const planetRadiusM = baker.atmosphereParams.bottomRadius * 1000
+```
+
+## `useSkySun()`
+
+```tsx
+function SunHalo() {
+  const sun = useSkySun()
+  return sun ? <primitive object={sun.light} /> : null
+}
+```
+
+## `useSunListener(fn)`
+
+`fn` receives the Y-up world sun direction on every move (`timeOfDay`,
+`latitude`, `dayOfYear`, `sunDirection`, `north`) and once on mount. The
+vector is the baker's own: copy it to keep it. The latest `fn` is used, so an
+inline callback is fine.
+
+```tsx
+const target = useRef(new Vector3())
+useSunListener((dir) => target.current.copy(dir))
+```
+
+## `useBakeListener(fn)`
+
+Called after every update that re-baked the cube: a change of sun,
+atmosphere, exposure, grade, sun colour, or a camera move large enough to
+change the baked sky (100 m, or 2 % of the altitude). Use it to refresh
+anything derived from the sky, such as your own reflection probes.
+
+```tsx
+useBakeListener(() => probe.current?.update(renderer, scene))
+```

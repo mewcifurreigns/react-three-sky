@@ -1,0 +1,123 @@
+---
+title: Planet-scale rendering
+description: planetCenter, radial camera frames, haze and clouds from orbit, and flying from the ground to space.
+nav: 104
+---
+
+By default the sky uses a **flat-ground convention**: world `y` is the camera
+altitude and "up" is always `+Y`. That is right for most scenes: walking or
+vehicle scale, where the ground is effectively flat within view.
+
+Planet-scale scenes (a camera that flies from a few metres off the ground to
+orbit, looking at a curved horizon) need a different frame: altitude as the
+distance from a planet centre, and "up" as the radial direction from it.
+
+## Enabling planet mode
+
+```tsx
+const PLANET_CENTER = [0, -6360000, 0] as const // Earth's bottomRadius, in metres, below the origin
+
+<Canvas camera={{ position: [0, 400000, 0], near: 10, far: 1e8 }}>
+  <Sky planetCenter={PLANET_CENTER} exposure={8}>
+    <SkySun />
+    <SkyGround mode="sphere" />
+    <SkyEffects />
+  </Sky>
+</Canvas>
+```
+
+`planetCenter` is the whole opt-in. `<Sky>` passes it to
+`sky.update(camera, { planetCenter })` every frame, and the baker then
+computes:
+
+- the view height as the true radial distance from `planetCenter` (instead of
+  `bottomRadius + y`);
+- `cameraUp` as the direction from `planetCenter` to the camera (instead of
+  `+Y`);
+- the camera position in the planet-relative frame the LUTs expect.
+
+Size the centre from the atmosphere so your geometry's horizon lines up with
+the sky's ground shell: `bottomRadius × 1000` metres below the surface point
+(`6360 km` for Earth, `3389.5` for Mars, `2575` for Titan). Read it at runtime
+with `useSkyBaker().atmosphereParams.bottomRadius`. `<SkyGround mode="sphere">`
+is sized from the same value.
+
+The tuple is compared by value, so an inline array is fine. Remove the prop
+to go back to flat ground.
+
+## Why "up" matters
+
+The Sky-View LUT's sun-zenith angle is baked against the camera's _local_ up.
+In flat mode that is fixed; in planet mode, flying around the sphere changes
+it, so the effective sun elevation changes as you move even with a fixed world
+sun direction. The sun rises and sets as you orbit, as it should. The baker
+re-derives this every frame and re-bakes the cube when the local zenith
+drifted enough to matter (see [Baker: dirty flags](../reference/baker#dirty-flag-semantics)).
+
+## Above the atmosphere
+
+The Sky-View LUT's horizon packing only works inside the atmosphere. Above
+`topRadius` (about 100 km over the ground) the sky mesh switches to a
+per-pixel raymarch, as Hillaire's reference does. It is a hard switch, so
+flying through the boundary slowly shows a small step around 99–101 km.
+
+## A live sky for fast altitude changes
+
+The cube re-bakes when the camera's altitude moved enough (100 m, or 2 % of
+the altitude). At planet scale altitude can change fast enough that the
+background looks stepped. `<SkyMesh>` draws the sky live from the Sky-View
+LUT every frame; the cube keeps lighting the scene:
+
+```tsx
+<Sky planetCenter={PLANET_CENTER} background={false}>
+  <SkyMesh scale={4_000_000} />
+</Sky>
+```
+
+The mesh follows the camera, draws after opaque geometry
+(`SKY_RENDER_ORDER`), depth-tested at the far plane without writing depth.
+
+## Haze at planet scale
+
+1. **Coverage.** Raise `apKmPerSlice` so the AP volume reaches far enough from
+   altitude: `32` covers 1024 km instead of 256.
+2. **Policy.** The default `'auto'` blends from the AP volume to a per-pixel
+   raymarch between 50 and 100 km of altitude (`hazeAltitudeBlend`). From
+   orbit every geometry pixel is raymarched.
+3. **Huge far planes.** Planet-scale cameras use `camera.far` of `1e7`–`1e8`.
+   Sky pixels are found by raw depth, which holds at any near/far ratio; the
+   secondary `viewZ` test turns on by itself above `camera.far = 1e6`. A
+   logarithmic depth buffer is picked up from the renderer.
+4. **Refinement.** Above about 1 km the AP haze refines each pixel between its
+   depth slices, which removes the rings the slices would otherwise leave on
+   the ground seen from above (see [Haze](./haze#haze-seen-from-altitude)).
+
+```tsx
+<Sky planetCenter={PLANET_CENTER} apKmPerSlice={32} hazeAltitudeBlend={{ startKm: 30, endKm: 80 }}>
+  <SkyEffects />
+</Sky>
+```
+
+## Clouds at planet scale
+
+`<SkyClouds>` is a shell around the same planet sphere, so it works from orbit
+without changes: the layer wraps the planet, is lit across the terminator and
+goes dark in the planet's shadow. In planet mode the coverage pattern is
+anchored to the sphere instead of world X/Z. From high altitude the clouds take
+the camera-to-cloud atmosphere from the transmittance LUT, following the same
+`hazeAltitudeBlend` window as the haze.
+
+## Exposure from orbit
+
+`exposure` is the sky's luminance scale. From orbit the sunlit planet and the
+limb are much brighter than a ground-level sky, so drop it (around `8`) or
+lower the renderer's `toneMappingExposure`.
+
+## Camera controls
+
+Orbit controls rotate the camera _through space_ around a ground target: at
+planet scale that is huge sweeping arcs for a small look-around, and dolly
+changes altitude as a side effect. First-person controls that look around from
+the camera's position and change only the radial altitude work better. The
+upstream repository's `PlanetFlightControls` (in its demo sources, not part of
+the npm package) is a good starting point to vendor.

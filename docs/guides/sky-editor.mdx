@@ -1,0 +1,180 @@
+---
+title: Embedded Sky Editor
+description: Mount the @pmndrs/sky editor over your scene with SkyEditor — clock coordination, saving, input isolation and on-demand rendering.
+nav: 108
+---
+
+`<SkyEditor>` (from `react-three-sky/editor`) mounts the `@pmndrs/sky`
+editor over your app's scene: the grade timeline, dome preview, zone
+controls, gradients, night fill, undo/redo and grade files, plus controls for
+the physical sun and atmosphere. It works on your existing `<Sky>` and canvas
+renderer; your app keeps its camera, lighting and post-processing.
+
+```tsx
+import { SkyEditor } from 'react-three-sky/editor'
+
+<Sky>
+  <SkyEditor open={editing} />
+</Sky>
+```
+
+The entry is separate, so apps that don't render it never bundle the editor.
+
+## How it is driven
+
+`<SkyEditor>` creates the editor in an effect, disposes it on unmount, and
+drives it from the frame loop:
+
+- `editor.update(delta)` in R3F's `input` phase, before `<Sky>` updates the sky
+  (which happens after `update`), so playback and queued settings land in the
+  same frame;
+- `editor.render()` in the `finish` phase, after the scene or render pipeline
+  has drawn, restoring the renderer state.
+
+Its `requestRender` is the canvas's `invalidate`, so it works on a
+`frameloop="demand"` canvas: playback, UI changes and pending sky work ask for
+frames. Hidden or collapsed windows don't draw the dome, and an unchanged
+preview isn't redrawn.
+
+## Props
+
+| Prop                | Default      | Notes                                                                                                              |
+| ------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------ |
+| `open`              | `false`      | Opens or closes the editor when it changes. Its own close button still works.                                      |
+| `layout`            | `'floating'` | `'floating'` window over the canvas, or `'embedded'` in `container`. Rebuilds.                                     |
+| `container`         | body         | An element or a ref to one. Rebuilds.                                                                              |
+| `storageKey`        | —            | Opt-in local draft storage. A draft is offered through **Restore draft**, never applied automatically. Rebuilds.   |
+| `capabilities`      | —            | Effects your app has wired (`{ ambient, haze }`), informational. Read once.                                        |
+| `onCommit`          | —            | `({ grade }) => void`: one completed grade gesture, import, preset change, rename or undo/redo.                    |
+| `onSettingsCommit`  | —            | `({ settings }) => void`: a committed physical control, with a detached settings snapshot.                         |
+| `onFocusChange`     | —            | `(focused) => void`: suspend your own input while the editor has focus.                                            |
+| `acquireSunControl` | —            | The editor wants to drive the sun; pause your own time writes and return a release function, or `false` to refuse. |
+| `ref`               |              | The editor handle.                                                                                                 |
+
+The latest callbacks are always used; changing one doesn't rebuild the
+editor (adding or removing `acquireSunControl` does).
+
+## Coordinate with an app clock
+
+The editor first follows the app's sun without writing to it. Scrubbing time,
+manual elevation navigation and **Play day** acquire sun control. If your app
+animates the sun, pause it during that session:
+
+```tsx
+// Advances the sky's clock from the frame loop, without re-rendering React.
+function Clock({ paused }: { paused: RefObject<boolean> }) {
+  const sky = useSky()
+  const hour = useRef(12)
+  useFrame((_, dt) => {
+    if (paused.current) return
+    hour.current = (hour.current + dt / 60) % 24
+    sky.setTimeOfDay(hour.current)
+  })
+  return null
+}
+
+function Scene() {
+  const editingSun = useRef(false)
+  return (
+    <Sky>
+      <Clock paused={editingSun} />
+      <SkyEditor
+        open
+        acquireSunControl={() => {
+          editingSun.current = true
+          return () => {
+            editingSun.current = false
+          }
+        }}
+      />
+    </Sky>
+  )
+}
+```
+
+Return `false` when navigation is unavailable. `ref.current.followApp()`
+revokes the editor's control; closing and collapsing release it too.
+
+Time mode uses the sky's solar time, latitude and day of year. Timeline
+scrubbing switches to manual elevation, because grade keys are stored by sun
+elevation and a latitude/date can't reach every elevation.
+
+## Save grades and settings
+
+```tsx
+<SkyEditor
+  open
+  onCommit={({ grade }) => saveGradeInProject(grade)}
+  onSettingsCommit={({ settings }) => saveEnvironmentInProject(settings)}
+  storageKey="my-project:sky-draft"
+/>
+```
+
+The grade file (`pmndrs-sky-grade` version 1) holds the colours and keyframes
+and loads through `<Sky grade>`. Physical settings are separate; feed them
+back as `<Sky>` props. Through the handle, `getGradeJSON()` returns the
+authored grade (also during a Physical comparison) and `loadGrade(json)`
+validates, applies and records one undo step.
+
+The editor edits the assigned `SkyGrade` by reference: skies sharing it all
+see the edits. To author independently, give each sky its own instance
+(`grade.clone()`).
+
+The editor writes the sky directly. A `<Sky>` prop re-applies its value when
+the prop changes, which would overwrite an edit to the same setting; save the
+editor's output into your props.
+
+## Input and theming
+
+Styles stay inside the editor's Shadow DOM. Shortcuts work while it has focus
+and don't replace normal text editing. If your app listens for global input:
+
+```tsx
+const controls = useRef<OrbitControlsImpl>(null)
+<SkyEditor open onFocusChange={(focused) => controls.current && (controls.current.enabled = !focused)} />
+```
+
+`capabilities` describes effects the app already has. The editor doesn't
+create lights, enable stars or add haze; ambient keys only light the scene
+with a `<SkyAmbient>` mounted. Construction choices such as `quality` and
+`cubeSize` stay `<Sky>` props.
+
+Theme the host element (`ref.current.element`) with the CSS properties
+`--sky-editor-bg`, `--sky-editor-panel`, `--sky-editor-line`,
+`--sky-editor-text` and `--sky-editor-accent`.
+
+## Embedded layout
+
+```tsx
+function Studio() {
+  const panel = useRef<HTMLDivElement>(null)
+  return (
+    <div className="studio">
+      <Canvas>
+        <Sky>
+          <SkyEditor open layout="embedded" container={panel} />
+        </Sky>
+      </Canvas>
+      <aside ref={panel} />
+    </div>
+  )
+}
+```
+
+A ref is read when the editor is created, so the element must be mounted by
+then (an element rendered next to the canvas is).
+
+## Editor handle
+
+| Member                          | Purpose                                     |
+| ------------------------------- | ------------------------------------------- |
+| `element`, `isOpen`             | Mount element and current visibility        |
+| `open()`, `close()`, `toggle()` | Show or hide (prefer the `open` prop)       |
+| `followApp()`                   | Stop playback and release sun control       |
+| `getGradeJSON()`                | Detached authored grade JSON                |
+| `loadGrade(json)`               | Load a saved grade as one undoable step     |
+| `update(dt)`, `render()`        | Called by `<SkyEditor>` from the frame loop |
+| `dispose()`                     | Called by `<SkyEditor>` on unmount          |
+
+On the sky, `useSky().getSettings()` gives a typed, detached readback of the
+physical settings, and `<Sky onGradeChange>` observes assignments and edits.
