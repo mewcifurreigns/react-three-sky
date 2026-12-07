@@ -1,8 +1,15 @@
 # react-three-sky
 
 React Three Fiber bindings for [`@pmndrs/sky`](https://github.com/pmndrs/sky): a physically based sky,
-image-based lighting, aerial-perspective haze, height fog, stars, sun and moon, declared as R3F
-components and fully typed.
+image-based lighting, aerial-perspective haze, height fog, volumetric clouds, stars, sun and moon,
+declared as R3F components and fully typed.
+
+**[Documentation](https://mewcifurreigns.github.io/react-three-sky/)** ·
+**[Storybook](https://mewcifurreigns.github.io/react-three-sky/storybook/)** ·
+**[Example](https://mewcifurreigns.github.io/react-three-sky/example/)** ·
+[npm](https://www.npmjs.com/package/react-three-sky)
+
+The Storybook and example need a browser with WebGPU.
 
 ```tsx
 import { Canvas } from '@react-three/fiber'
@@ -33,7 +40,7 @@ it into R3F's frame loop and render pipeline.
 ## Install
 
 ```bash
-npm install react-three-sky @pmndrs/sky@~0.6.0 three@~0.186.1 \
+pnpm add react-three-sky @pmndrs/sky@~0.6.0 three@~0.186.1 \
   @react-three/fiber@10.0.0-alpha.6 @react-three/tsl@10.0.0-alpha.6 react react-dom
 ```
 
@@ -398,8 +405,8 @@ writes the sky directly; save its output into your props.
 moon and ambient light over a ridge of hills:
 
 ```bash
-npm install
-npm run dev
+pnpm install
+pnpm run dev
 ```
 
 Open it in a browser with WebGPU (Chrome, Edge, Safari 26+). `?test=<parts>` renders the smaller
@@ -409,17 +416,17 @@ scenes the headless check uses (e.g. `?test=sun-ground-stars&t=21`).
 
 - **Docs:** `docs/` is a [pmndrs/docs](https://github.com/pmndrs/docs) MDX site covering every
   feature: getting started, guides (haze, clouds, the physical model, night sky, planet scale,
-  atmosphere tuning, grades, the editor, upgrading) and the API. `npm run docs` builds it into
-  `out/`; `.github/workflows/docs.yml` deploys it to GitHub Pages with the Storybook under
+  atmosphere tuning, grades, the editor, upgrading) and the API. `pnpm run docs` builds it into
+  `out/` (preview with `npx serve out`); `.github/workflows/docs.yml` deploys it to GitHub Pages with the Storybook under
   `/storybook/` and the example under `/example/`.
-- **Storybook:** a story with controls for every component (`npm run storybook`,
-  `npm run build:storybook`).
-- **Tests:** `npm test` runs Vitest in jsdom. R3F and `@react-three/tsl` are replaced by small
+- **Storybook:** a story with controls for every component (`pnpm run storybook`,
+  `pnpm run build:storybook`).
+- **Tests:** `pnpm test` runs Vitest in jsdom. R3F and `@react-three/tsl` are replaced by small
   stand-ins that run the same hooks and step the frame loop, and the vanilla `Sky` by a recording
   fake, so the tests cover what the bindings own: prop-to-setter mapping, rebuilds, ordering,
   lifecycles, the effects chain, clouds registration, the editor, and the cloud model's CPU side
   (coverage calibration, uniforms, noise tiling).
-- **CI:** `.github/workflows/ci.yml` runs `npm run ci` (build, typecheck, lint, test, format) and
+- **CI:** `.github/workflows/ci.yml` runs `pnpm run ci` (build, typecheck, lint, test, format) and
   the Storybook build.
 
 ## three 0.187

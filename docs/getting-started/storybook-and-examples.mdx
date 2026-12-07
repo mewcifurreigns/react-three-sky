@@ -28,24 +28,27 @@ few seconds.
 panels for the sky, haze, night and clouds:
 
 ```bash
-npm run dev
+pnpm install
+pnpm run dev
 ```
 
 A built copy is published with these docs at [example](../example/).
 
 ## Scripts
 
-| Script                    | Does                                                  |
-| ------------------------- | ----------------------------------------------------- |
-| `npm run build`           | Compiles `src/` to `dist/` (JS and declarations)      |
-| `npm test`                | Runs the unit and component tests (Vitest, jsdom)     |
-| `npm run typecheck`       | Type-checks the library, example, tests and stories   |
-| `npm run lint`            | ESLint, including the React hooks rules               |
-| `npm run format`          | Prettier check                                        |
-| `npm run storybook`       | Storybook dev server on port 6006                     |
-| `npm run build:storybook` | Static Storybook in `storybook-static/`               |
-| `npm run docs`            | Builds this site into `out/` with the pmndrs/docs CLI |
-| `npm run dev`             | The example app                                       |
+The project uses [pnpm](https://pnpm.io) (the version is pinned in `package.json`).
+
+| Script                     | Does                                                  |
+| -------------------------- | ----------------------------------------------------- |
+| `pnpm run build`           | Compiles `src/` to `dist/` (JS and declarations)      |
+| `pnpm test`                | Runs the unit and component tests (Vitest, jsdom)     |
+| `pnpm run typecheck`       | Type-checks the library, example, tests and stories   |
+| `pnpm run lint`            | ESLint, including the React hooks rules               |
+| `pnpm run format`          | Prettier check                                        |
+| `pnpm run storybook`       | Storybook dev server on port 6006                     |
+| `pnpm run build:storybook` | Static Storybook in `storybook-static/`               |
+| `pnpm run docs`            | Builds this site into `out/` with the pmndrs/docs CLI |
+| `pnpm run dev`             | The example app                                       |
 
 ## Tests
 
