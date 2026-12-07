@@ -11,15 +11,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: pnpm/action-setup@v4 # version from package.json "packageManager"
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
+          cache: pnpm
 
-      - run: npm ci
+      - run: pnpm install --frozen-lockfile
 
       - name: Build, typecheck, lint, test, format
-        run: npm run ci
+        run: pnpm run ci
 
       - name: Storybook builds
-        run: npm run build:storybook
+        run: pnpm run build:storybook

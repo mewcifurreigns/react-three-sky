@@ -18,17 +18,20 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      - uses: pnpm/action-setup@v4 # version from package.json "packageManager"
+
       - uses: actions/setup-node@v6
         with:
           node-version: '24' # ships npm >= 11.5.1, needed for trusted publishing
           registry-url: 'https://registry.npmjs.org'
           package-manager-cache: false # no caching in release builds
 
-      - run: npm ci
+      - run: pnpm install --frozen-lockfile
 
       - name: Check the tag matches package.json
         run: test "v$(node -p "require('./package.json').version")" = "${GITHUB_REF_NAME}"
 
-      - run: npm run ci
+      - run: pnpm run ci
 
+      # npm (not pnpm) publishes, for npm trusted publishing (OIDC).
       - run: npm stage publish

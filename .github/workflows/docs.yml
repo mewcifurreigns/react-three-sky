@@ -27,13 +27,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: pnpm/action-setup@v4 # version from package.json "packageManager"
+
       - uses: actions/setup-node@v4
         with:
           # @pmndrs/docs v4 needs Node >= 20.9.
           node-version: 22
-          cache: npm
+          cache: pnpm
 
-      - run: npm ci
+      - run: pnpm install --frozen-lockfile
 
       - id: configurepages
         uses: actions/configure-pages@v5
@@ -58,10 +60,10 @@ jobs:
 
       # Storybook uses relative asset URLs, so it works under any sub-path.
       - name: Build Storybook
-        run: npm run build:storybook
+        run: pnpm run build:storybook
 
       - name: Build example
-        run: npx vite build example --base "${{ steps.configurepages.outputs.base_path }}/example/"
+        run: pnpm exec vite build example --base "${{ steps.configurepages.outputs.base_path }}/example/"
 
       - name: Merge into the docs output
         run: |
