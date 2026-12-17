@@ -77,8 +77,9 @@ import { mrt, normalView, output } from 'three/tsl'
 />
 ```
 
-The callbacks are read when the pipeline is built. Change what they do, then
-call `ref.current.rebuild()`. `<SkyEffects>` owns the canvas's pipeline, so
+The callbacks are read when the pipeline is built. Adding or removing one
+rebuilds; to change what one does, call `ref.current.rebuild()`. Effect nodes
+they create are disposed when a later build drops them. `<SkyEffects>` owns the canvas's pipeline, so
 don't add a second `useRenderPipeline`.
 
 ## Two integrations, one output

@@ -275,8 +275,9 @@ The chain is: scene pass → `before` → haze → fog → clouds (`<SkyClouds>`
   either otherwise. It needs `castShadow`. Haze is compiled once the light exists (it waits up to a
   second, then builds without shafts and warns). The numeric knobs are live.
 - **One pipeline per canvas.** `<SkyEffects>` owns it, so compose other effects through `before` /
-  `after` rather than a second `useRenderPipeline`. The callbacks are read when the graph is built;
-  call `ref.current.rebuild()` after changing what they do.
+  `after` rather than a second `useRenderPipeline`. The callbacks are read when the graph is built:
+  adding or removing one rebuilds, otherwise call `ref.current.rebuild()` after changing what they
+  do. Effect nodes they create (bloom, FXAA, ...) are disposed when a later build drops them.
 - `logarithmicDepthBuffer` defaults to the renderer's own setting.
 - Haze needs `<Sky enableAerialPerspective>` (the default); fog does not.
 

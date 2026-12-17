@@ -1,7 +1,10 @@
 import { act } from '@testing-library/react'
 import { createRef } from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import { Vector3 } from 'three/webgpu'
+import { Texture, Vector3 } from 'three/webgpu'
+import { texture } from 'three/tsl'
+import { bloom } from 'three/addons/tsl/display/BloomNode.js'
+import type BloomNode from 'three/addons/tsl/display/BloomNode.js'
 import { SkySun } from '../../src/index.js'
 import { CLOUD_BUILD_DEFAULTS, CloudLayer, SkyClouds, SkyEffects } from '../../src/effects/index.js'
 import type { SkyEffectsCompose, SkyEffectsHandle } from '../../src/effects/index.js'
@@ -122,6 +125,65 @@ describe('<SkyEffects>', () => {
     expect(cloudNode.dispose).toHaveBeenCalled()
     unmount()
     expect(sky._hazeApplied).toBe(false)
+  })
+})
+
+describe('<SkyEffects> before / after', () => {
+  /** An `after` that adds a real, render-target-owning bloom node, and records the ones it made. */
+  function bloomAfter(made: BloomNode[]): SkyEffectsCompose {
+    return () => {
+      const node = bloom(texture(new Texture()), 0.15, 0.4, 0.9) as unknown as BloomNode
+      vi.spyOn(node, 'dispose')
+      made.push(node)
+      return node as never
+    }
+  }
+
+  it('rebuilds when a stage is added or removed, so a bloom toggle takes effect', () => {
+    const withBloom = step('bloom')
+    const { rerender } = renderInSky(<SkyEffects haze={false} dither={false} after={withBloom} />)
+    expect(output()).toBe('bloom(scene)')
+    rerender(<SkyEffects haze={false} dither={false} />)
+    expect(output()).toBe('scene')
+    rerender(<SkyEffects haze={false} dither={false} after={withBloom} />)
+    expect(output()).toBe('bloom(scene)')
+    // A new function for the same stage (an inline arrow) does not rebuild.
+    const builds = pipeline.builds
+    rerender(<SkyEffects haze={false} dither={false} after={step('bloom')} />)
+    expect(pipeline.builds).toBe(builds)
+  })
+
+  it('disposes the effect nodes a callback made once a rebuild or unmount drops them', () => {
+    vi.useFakeTimers()
+    const made: BloomNode[] = []
+    const after = bloomAfter(made)
+    const { rerender, unmount } = renderInSky(<SkyEffects haze={false} after={after} />)
+    expect(made).toHaveLength(1)
+    // A rebuild for another reason: the callback makes a new bloom, the old one is freed.
+    rerender(<SkyEffects haze={false} fog after={after} />)
+    expect(made).toHaveLength(2)
+    vi.advanceTimersByTime(500)
+    expect(made[0].dispose).toHaveBeenCalledTimes(1)
+    expect(made[1].dispose).not.toHaveBeenCalled()
+    // Turning the stage off frees the live one.
+    rerender(<SkyEffects haze={false} fog />)
+    vi.advanceTimersByTime(500)
+    expect(made[1].dispose).toHaveBeenCalledTimes(1)
+    rerender(<SkyEffects haze={false} fog after={after} />)
+    unmount()
+    vi.advanceTimersByTime(500)
+    expect(made[2].dispose).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a node the caller reuses across builds', () => {
+    vi.useFakeTimers()
+    const made: BloomNode[] = []
+    const shared = bloomAfter(made)(node('scene') as never, {} as never) as unknown as BloomNode
+    const after: SkyEffectsCompose = () => shared as never
+    const { rerender } = renderInSky(<SkyEffects haze={false} after={after} />)
+    rerender(<SkyEffects haze={false} fog after={after} />)
+    vi.advanceTimersByTime(500)
+    expect(shared.dispose).not.toHaveBeenCalled()
   })
 })
 

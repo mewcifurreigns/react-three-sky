@@ -119,9 +119,12 @@ import { fxaa } from 'three/addons/tsl/display/FXAANode.js'
 />
 ```
 
-Callbacks are read when the pipeline builds. A new function on every render
-doesn't rebuild it; when what a callback does changes, call
-`ref.current.rebuild()`.
+Callbacks are read when the pipeline builds. Adding or removing one (for
+example `after={bloomOn ? withBloom : undefined}`) rebuilds. A new function on
+every render doesn't; when what a callback does changes, call
+`ref.current.rebuild()`. Effect nodes a callback creates (`BloomNode`, FXAA,
+GTAO, ...) are disposed once a rebuild or unmount stops using them; a node you
+create once and return from every build is kept.
 
 ## Handle
 

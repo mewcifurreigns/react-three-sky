@@ -4,7 +4,8 @@ import { useThree } from '@react-three/fiber'
 import { useRenderPipeline } from '@react-three/tsl'
 import type { Ref, RefObject } from 'react'
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import type { DirectionalLight, Node, RenderPipeline } from 'three/webgpu'
+import { Node } from 'three/webgpu'
+import type { DirectionalLight, RenderPipeline } from 'three/webgpu'
 import { applyClouds } from '../clouds/CloudsNode.js'
 import { useSkyContext, useSkySun } from '../context.js'
 import { useVersion } from '../internal/useVersion.js'
@@ -69,9 +70,14 @@ export interface SkyEffectsProps {
    * pipeline's own output transform off while on. Default `true`.
    */
   dither?: boolean | DitherOutputOptions
-  /** Applied to the scene colour before haze: AO, bloom on the unhazed scene, ... */
+  /**
+   * Applied to the scene colour before haze: AO, bloom on the unhazed scene, ...
+   * Adding or removing it rebuilds; a different function takes effect on the
+   * next rebuild. Effect nodes it creates are disposed when a later build
+   * stops using them.
+   */
   before?: SkyEffectsCompose
-  /** Applied after haze and fog, before dithering: bloom, grading, FXAA, ... */
+  /** Applied after haze and fog, before dithering: bloom, grading, FXAA, ... As `before`. */
   after?: SkyEffectsCompose
   /** Runs first, to configure MRT on `passes.scenePass` or register passes. */
   setup?: RenderPipelineSetupCallback
@@ -87,8 +93,11 @@ export interface SkyEffectsProps {
  *
  * It owns the canvas's pipeline, so compose other effects through `before` /
  * `after` rather than a second `useRenderPipeline`. Build-time options rebuild
- * the pipeline when they change (by value); the callbacks are read at build
- * time, so changing one takes effect on the next rebuild (`ref.rebuild()`).
+ * the pipeline when they change (by value). The callbacks are read at build
+ * time: adding or removing one rebuilds, but swapping one function for another
+ * takes effect on the next rebuild (`ref.rebuild()`), so inline arrows don't
+ * recompile on every render. Effect nodes they create (bloom, FXAA, AO, ...)
+ * are disposed once a rebuild or unmount stops using them.
  * Must be rendered inside `<Sky>`.
  */
 export function SkyEffects({
@@ -140,7 +149,9 @@ export function SkyEffects({
   const cloudKey = clouds
     ? `${objectId(clouds.layer)}/${clouds.build.steps}/${clouds.build.lightSteps}/${clouds.build.resolution}/${clouds.build.temporal}`
     : '-'
-  const buildKey = `${buildVersion}:${objectId(light)}:${waitingForLight ? 1 : 0}:${cloudKey}`
+  // Which composition stages exist: toggling `after={on ? fx : undefined}` rebuilds.
+  const stageKey = `${before ? 'b' : '-'}${after ? 'a' : '-'}${setup ? 's' : '-'}`
+  const buildKey = `${buildVersion}:${objectId(light)}:${waitingForLight ? 1 : 0}:${cloudKey}:${stageKey}`
 
   const hazeOn = !!hazeConfig && !waitingForLight
   const shadowKnobs = shadows ? shadowOptions(shadows) : null
@@ -160,6 +171,8 @@ export function SkyEffects({
   latest.current = { sky, clouds, hazeBuild, hazeOn, fogConfig, ditherConfig, light, shadowKnobs, before, after, setup }
   // The clouds node owns render targets: freed when replaced or unmounted.
   const cloudNode = useRef<SkyColorNode | null>(null)
+  // Resource-owning nodes the `before` / `after` callbacks added to the graph.
+  const composedNodes = useRef<Node[]>([])
   const builtKey = useRef<string | null>(null)
 
   const pipeline = useRenderPipeline(
@@ -171,8 +184,15 @@ export function SkyEffects({
       const scenePass = state.passes.scenePass
       const logarithmicDepthBuffer = renderer.logarithmicDepthBuffer
 
+      const composed: Node[] = []
+      const compose = (fn: SkyEffectsCompose, input: SkyColorNode): SkyColorNode => {
+        const result = fn(input, composeState)
+        composed.push(...addedResourceNodes(input, result))
+        return result
+      }
+
       let color: SkyColorNode = scenePass.getTextureNode()
-      if (before) color = before(color, composeState)
+      if (before) color = compose(before, color)
 
       if (hazeOn && !sky.aerialPerspectiveTexture) {
         console.error('[SkyEffects] haze needs <Sky enableAerialPerspective>; rendering without it.')
@@ -210,10 +230,17 @@ export function SkyEffects({
         cloudNode.current = color
       }
 
-      if (after) color = after(color, composeState)
+      if (after) color = compose(after, color)
 
+      const output = ditherConfig ? (ditherOutput(color, ditherConfig) as SkyColorNode) : color
       state.renderPipeline.outputColorTransform = !ditherConfig
-      state.renderPipeline.outputNode = ditherConfig ? (ditherOutput(color, ditherConfig) as SkyColorNode) : color
+      state.renderPipeline.outputNode = output
+
+      // Free what earlier builds composed in and this graph no longer uses
+      // (a node the caller reuses across builds stays).
+      const live = reachableIds(color)
+      for (const node of composedNodes.current) if (!live.has(node.id)) disposeLater(node)
+      composedNodes.current = composed
     },
     setup ? (state) => latest.current.setup?.(state) : undefined,
     { persist },
@@ -245,6 +272,8 @@ export function SkyEffects({
       sky._hazeApplied = false
       disposeLater(cloudNode.current)
       cloudNode.current = null
+      for (const node of composedNodes.current) disposeLater(node)
+      composedNodes.current = []
     },
     [sky, persist],
   )
@@ -305,8 +334,44 @@ function shadowOptions({ samples, maxDistance, strength, resolution }: SkyHazeSh
  * a rebuild swaps the graph synchronously, but an unmounting owner hands
  * rendering over a task later.
  */
-function disposeLater(node: SkyColorNode | null): void {
+function disposeLater(node: { dispose(): void } | null): void {
   if (node) setTimeout(() => node.dispose(), DISPOSE_DELAY_MS)
+}
+
+/** Ids of every node reachable from `root`. Non-node values count as leaves. */
+function reachableIds(root: unknown): Set<number> {
+  const seen = new Set<number>()
+  walk(root, () => {}, seen)
+  return seen
+}
+
+function walk(value: unknown, visit: (node: Node) => void, seen: Set<number>): void {
+  const stack = [value]
+  while (stack.length) {
+    const node = stack.pop() as Node | undefined
+    if (!node || !(node as { isNode?: boolean }).isNode || seen.has(node.id)) continue
+    seen.add(node.id)
+    visit(node)
+    for (const child of node.getChildren()) stack.push(child)
+  }
+}
+
+/**
+ * Nodes reachable from `output` but not from `input` that free GPU resources
+ * in their own `dispose()` (render targets, materials): what a compose
+ * callback created, such as a `BloomNode`.
+ */
+function addedResourceNodes(input: unknown, output: unknown): Node[] {
+  const before = reachableIds(input)
+  const added: Node[] = []
+  walk(
+    output,
+    (node) => {
+      if (!before.has(node.id) && node.dispose !== Node.prototype.dispose) added.push(node)
+    },
+    new Set(before),
+  )
+  return added
 }
 
 /** Comfortably past the task in which an unmounting pipeline owner releases. */
