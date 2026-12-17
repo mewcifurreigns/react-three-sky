@@ -193,6 +193,8 @@ Things to know:
   everything counts as lit, so a tight caster-only frustum gives short,
   clipped shafts. Fit it to the air you want shafted, not just the casters:
   `shadowFit` (an object, a `Box3` or a ref) refits it on every sun move.
+  Without `shadowFit` the frustum is ±50 m across and the target ±100 m deep:
+  raise `shadow.depthRadius` (or set `shadow.camera`) for longer shafts.
 - **The shadow map must exist.** three allocates it once a lit material that
   can receive the light compiles, and only with `<Canvas renderer={{ shadows: true }}>`.
   Until then the shafts are simply off.

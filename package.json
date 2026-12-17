@@ -1,6 +1,6 @@
 {
   "name": "react-three-sky",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "React Three Fiber bindings for @pmndrs/sky: a declarative, typed WebGPU physically based sky, IBL, aerial-perspective haze, fog, stars, sun and moon.",
   "keywords": [
     "react",

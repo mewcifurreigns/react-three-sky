@@ -8,6 +8,8 @@ import type { Group } from 'three/webgpu'
 export const VIEWS = {
   /** A few metres up, looking at the props. */
   ground: { position: [8, 3, 10], target: [0, 1, 0], near: 0.1, far: 200000 },
+  /** An ordinary close-up camera (near 0.05, far 500), low over the props. */
+  close: { position: [5, 1.2, 6], target: [0, 0.3, 0], near: 0.05, far: 500 },
   /** Low, looking out towards the horizon: sky, haze and clouds. */
   horizon: { position: [0, 2, 12], target: [0, 60, -400], near: 0.1, far: 200000 },
   /** 7 km up on flat ground, above a default cloud layer. */
@@ -45,7 +47,7 @@ export interface StageProps {
 export function Stage({
   children,
   view = 'ground',
-  props = view === 'ground' || view === 'horizon',
+  props = view === 'ground' || view === 'horizon' || view === 'close',
   group,
 }: StageProps) {
   const own = useRef<Group>(null)

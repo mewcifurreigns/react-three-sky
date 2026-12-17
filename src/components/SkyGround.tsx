@@ -5,6 +5,7 @@ import { useImperativeHandle } from 'react'
 import { Color } from 'three/webgpu'
 import type { ColorRepresentation, Material } from 'three/webgpu'
 import { useSkyContext } from '../context.js'
+import { groundSegmentsFor, groundSizeFor } from '../internal/ground.js'
 import { useApply, useOwned } from '../internal/useOwned.js'
 import { useVersion } from '../internal/useVersion.js'
 import type { SkyGroundOptions } from '../types.js'
@@ -16,9 +17,17 @@ export interface SkyGroundProps {
    * `bottomRadius`, for high-altitude views. Default `'plane'`.
    */
   mode?: 'plane' | 'sphere'
-  /** Plane edge length (m). */
+  /**
+   * Plane edge length (m). Default: four times the camera's `far` (read when
+   * the ground is built), clamped to 2–200 km. A bigger plane reaches further
+   * but needs more segments for the same tile size.
+   */
   size?: number
-  /** Plane segments per side. */
+  /**
+   * Plane segments per side. Default: ~40 m tiles (`size / 40`), at most 256.
+   * Huge untessellated triangles flicker against objects near y = 0 with a
+   * small camera `near`; raise it if a large plane still does.
+   */
   segments?: number
   /** Sphere radius (m). Default: the planet's radius. */
   radius?: number | null
@@ -71,16 +80,21 @@ export function SkyGround({
 }: SkyGroundProps) {
   const { sky } = useSkyContext('<SkyGround>')
   const scene = useThree((s) => s.scene)
+  const camera = useThree((s) => s.camera)
+  // The camera only matters while it sizes the plane.
+  const sizingCamera = mode !== 'sphere' && size === undefined ? camera : null
   const invalidate = useThree((s) => s.invalidate)
   const reflectorV = useVersion(reflectorOptions)
   const colorHex = color === undefined ? undefined : new Color(color).getHex()
 
   const ground = useOwned(
     () => {
+      const plane = mode !== 'sphere'
+      const planeSize = plane ? (size ?? groundSizeFor((sizingCamera as { far?: number } | null)?.far)) : size
       const options: SkyGroundOptions = {
         mode,
-        size,
-        segments,
+        size: planeSize,
+        segments: plane ? (segments ?? groundSegmentsFor(planeSize!)) : segments,
         radius,
         widthSegments,
         heightSegments,
@@ -109,6 +123,7 @@ export function SkyGround({
     [
       sky,
       scene,
+      sizingCamera,
       mode,
       size,
       segments,

@@ -50,16 +50,40 @@ describe('<SkySun>', () => {
     expect(sky.created.suns).toEqual([sun])
   })
 
-  it('writes shadow settings and refits to shadowFit on every sun move', () => {
-    const box = new Box3(new Vector3(-5, 0, -5), new Vector3(5, 2, 5))
+  it('writes shadow settings and refits to shadowFit, extended to the ground, on every sun move', () => {
+    const box = new Box3(new Vector3(-1, 0, -1), new Vector3(1, 2, 1))
     const { sky } = renderInSky(<SkySun shadow={{ mapSize: 1024, bias: -0.001 }} shadowFit={box} />)
     const sun = sky.created.suns[0]
     expect(sun.light.shadow.mapSize.x).toBe(1024)
     expect(sun.light.shadow.bias).toBe(-0.001)
-    expect(argsOf(sky.log, 'sun.fitShadowToBox')).toHaveLength(1)
+    // The vanilla fit (box only) is not used.
+    expect(argsOf(sky.log, 'sun.fitShadowToBox')).toHaveLength(0)
+    // A 10° sun: the frustum must reach the shadow's tip on the ground.
+    sun.light.position.set(Math.cos(0.1745), Math.sin(0.1745), 0).multiplyScalar(50000)
     sky.baker.emitSun()
-    expect(argsOf(sky.log, 'sun.fitShadowToBox')).toHaveLength(2)
-    expect((lastArgs(sky.log, 'sun.fitShadowToBox')![0] as Box3).equals(box)).toBe(true)
+    const cam = sun.light.shadow.camera
+    sun.light.shadow.updateMatrices(sun.light)
+    const tip = new Vector3(-1 - 2 / Math.tan(0.1745), 0, 0).applyMatrix4(cam.matrixWorldInverse)
+    expect(tip.x).toBeGreaterThanOrEqual(cam.left)
+    expect(tip.x).toBeLessThanOrEqual(cam.right)
+    expect(-tip.z).toBeLessThanOrEqual(cam.far)
+  })
+
+  it('keeps the default depth range around the target as the sun and distance change', () => {
+    const { sky, rerender } = renderInSky(<SkySun />)
+    const sun = sky.created.suns[0]
+    sun.light.position.set(0, 50000, 0)
+    sky.baker.emitSun()
+    expect(sun.light.shadow.camera.near).toBeCloseTo(49900)
+    expect(sun.light.shadow.camera.far).toBeCloseTo(50100)
+    // The fake helper does not move its light, so place it as setDistance would.
+    sun.light.position.set(0, 2000, 0)
+    rerender(<SkySun distance={2000} shadow={{ depthRadius: 30 }} />)
+    expect(sun.light.shadow.camera.near).toBeCloseTo(1970)
+    expect(sun.light.shadow.camera.far).toBeCloseTo(2030)
+    rerender(<SkySun distance={2000} shadow={{ camera: { near: 5, far: 9000 } }} />)
+    sky.baker.emitSun()
+    expect([sun.light.shadow.camera.near, sun.light.shadow.camera.far]).toEqual([5, 9000])
   })
 
   it('rebuilds on a new target and disposes on unmount', () => {
@@ -82,6 +106,18 @@ describe('<SkyMoon> and <SkyMoonlight>', () => {
     expect(lastArgs(sky.log, 'moon.setDirection')).toEqual([{ elevation: 30, azimuth: 90 }])
     rerender(<SkyMoon phase={0.3} />)
     expect(names(sky.log).at(-1)).toBe('moon.setFollowSun')
+  })
+
+  it('fits the moonlight shadow itself and re-fits it when the moon moves', () => {
+    const box = new Box3(new Vector3(-1, 0, -1), new Vector3(1, 2, 1))
+    const { sky } = renderInSky(<SkyMoonlight shadowFit={box} />)
+    const moon = sky.created.moonlights[0].moon
+    // Not handed to the vanilla fit, which would redo its unextended fit on every sync.
+    expect(argsOf(sky.log, 'moonlight.fitShadowToBox')).toHaveLength(0)
+    moon.light.position.set(0, 50000, 0)
+    moon.emitChange()
+    expect(moon.light.shadow.camera.far).toBeLessThan(50010)
+    expect(moon.light.shadow.camera.near).toBeGreaterThan(49990)
   })
 
   it('rebuilds only on construction props', () => {
@@ -135,10 +171,18 @@ describe('<SkyStars>', () => {
 })
 
 describe('<SkyGround>', () => {
+  it('tessellates the default plane, sized from the camera far', () => {
+    const { sky } = renderInSky(<SkyGround />)
+    // The mocked camera's far is three's default 2000.
+    expect(sky.created.grounds[0].options).toEqual({ size: 8000, segments: 200, receiveShadow: true })
+    const sphere = renderInSky(<SkyGround mode="sphere" />)
+    expect(sphere.sky.created.grounds[0].options).toEqual({ mode: 'sphere', receiveShadow: true })
+  })
+
   it('passes only the options that are set and keeps live props live', () => {
     const { sky, rerender } = renderInSky(<SkyGround size={100} color="red" />)
     const ground = sky.created.grounds[0]
-    expect(ground.options).toEqual({ size: 100, color: 0xff0000, receiveShadow: true })
+    expect(ground.options).toEqual({ size: 100, segments: 3, color: 0xff0000, receiveShadow: true })
     rerender(<SkyGround size={100} color="red" visible={false} receiveShadow={false} />)
     expect(sky.created.grounds).toHaveLength(1)
     expect(lastArgs(sky.log, 'ground.setVisible')).toEqual([false])

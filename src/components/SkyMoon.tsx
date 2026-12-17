@@ -1,13 +1,14 @@
 import type { SkyMoon as SkyMoonImpl } from '@pmndrs/sky'
 import { useThree } from '@react-three/fiber'
 import type { Ref } from 'react'
-import { useEffect, useImperativeHandle, useMemo } from 'react'
-import { Box3, Color } from 'three/webgpu'
+import { useCallback, useEffect, useImperativeHandle } from 'react'
+import { Color } from 'three/webgpu'
 import type { ColorRepresentation, Object3D, Vector3 } from 'three/webgpu'
 import { useSkyContext } from '../context.js'
-import { applyShadow, resolveFitBox, SHADOW_CAMERA_DEFAULTS } from '../internal/shadow.js'
-import type { ShadowSettings } from '../internal/shadow.js'
+import { SHADOW_CAMERA_DEFAULTS } from '../internal/shadow.js'
+import type { ShadowDefaults, ShadowSettings } from '../internal/shadow.js'
 import { useApply, useOwned } from '../internal/useOwned.js'
+import { useShadowFrustum } from '../internal/useShadowFrustum.js'
 import { useVersion } from '../internal/useVersion.js'
 import type { ShadowFitTarget } from '../types.js'
 
@@ -47,14 +48,27 @@ export interface SkyMoonProps {
   discColor?: ColorRepresentation | Vector3
   /** Default `false`. */
   castShadow?: boolean
-  /** Defaults: 1024 px, bias −0.0001, normal bias 0.05, radius 1, ±50 m. */
+  /**
+   * Defaults: 1024 px, bias −0.0001, normal bias 0.05, radius 1, ±50 m across
+   * and ±100 m deep around the target (`shadow.depthRadius`).
+   */
   shadow?: ShadowSettings
-  /** Fit the shadow frustum to this object, box or ref; re-fitted when the moon moves. */
+  /**
+   * Fit the shadow frustum to this object, box or ref; re-fitted when the moon
+   * moves. It should hold the casters; the ground they shadow is covered by
+   * `shadowFitGround`, other receivers must be inside it.
+   */
   shadowFit?: ShadowFitTarget
+  /**
+   * Height (m) of the ground that `shadowFit` shadows land on: the fit is
+   * extended along the light ray down to it. `null` fits the casters alone.
+   * Default `0`.
+   */
+  shadowFitGround?: number | null
   ref?: Ref<SkyMoonImpl>
 }
 
-const MOON_SHADOW_DEFAULTS = {
+const MOON_SHADOW_DEFAULTS: ShadowDefaults = {
   mapSize: 1024,
   bias: -0.0001,
   normalBias: 0.05,
@@ -79,6 +93,7 @@ export function SkyMoon({
   castShadow = false,
   shadow,
   shadowFit,
+  shadowFitGround,
   ref,
 }: SkyMoonProps) {
   const { sky } = useSkyContext('<SkyMoon>')
@@ -111,8 +126,6 @@ export function SkyMoon({
   useImperativeHandle(ref, () => moon as SkyMoonImpl, [moon])
 
   const directionV = useVersion(direction)
-  const shadowV = useVersion(shadow)
-  const fitBox = useMemo(() => new Box3(), [])
 
   useApply(moon, (m) => m.setIntensity(intensity), [intensity])
   useApply(moon, (m) => m.color.set(color), [color])
@@ -134,32 +147,21 @@ export function SkyMoon({
   useApply(moon, (m) => m.setDiscIntensity(discIntensity), [discIntensity])
   useApply(moon, (m) => m.setDiscAngularDiameter(discAngularDiameter), [discAngularDiameter])
   useApply(moon, (m) => (m.castShadow = castShadow), [castShadow])
-  useApply(
-    moon,
-    (m) => {
-      applyShadow(m.light, shadow ?? {}, MOON_SHADOW_DEFAULTS)
-      invalidate()
-    },
-    [shadowV],
-  )
-
   // Every applied change can move or dim the moon; one more frame shows it.
   useEffect(() => {
     if (moon) invalidate()
   })
 
-  useEffect(() => {
-    if (!moon || !shadowFit) return
-    const fit = () => {
-      const box = resolveFitBox(shadowFit, fitBox)
-      if (box && !box.isEmpty()) moon.fitShadowToBox(box)
-    }
-    fit()
-    const unsubscribe = moon.addChangeListener(fit)
-    return () => {
-      unsubscribe()
-    }
-  }, [moon, shadowFit, shadowV, directionV, fitBox])
+  const subscribe = useCallback((fn: () => void) => (moon ? moon.addChangeListener(fn) : () => {}), [moon])
+  useShadowFrustum(moon?.light ?? null, {
+    shadow,
+    shadowFit,
+    shadowFitGround,
+    defaults: MOON_SHADOW_DEFAULTS,
+    subscribe,
+    deps: [],
+    invalidate,
+  })
 
   return null
 }

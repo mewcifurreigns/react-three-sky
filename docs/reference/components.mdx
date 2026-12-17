@@ -39,22 +39,33 @@ most recently mounted `<SkySun>` is the default light for
 <SkySun intensity={4} shadowFit={content} shadow={{ mapSize: 4096 }} />
 ```
 
-| Prop          | Default                   | Notes                                                                                                         |
-| ------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `intensity`   | `4` (`1` with `physical`) | Requested daytime intensity; with `physical`, a multiplier on the sky-derived illuminance.                    |
-| `color`       | white                     | Base colour, multiplied by the sky's `sunColor`.                                                              |
-| `physical`    | `false`                   | Intensity and tint from the sky: `intensity × exposure × T(sun)`. See below.                                  |
-| `horizonFade` | `true`                    | Fade with the visible fraction of the sun's disc. `false` keeps it on below the horizon (cinematic lighting). |
-| `distance`    | `50000`                   | Light distance along the sun ray (m), for the shadow camera.                                                  |
-| `castShadow`  | `true`                    | Needs `<Canvas renderer={{ shadows: true }}>`.                                                                |
-| `shadow`      | see below                 | `{ mapSize, bias, normalBias, radius, camera: { left, right, top, bottom, near, far } }`.                     |
-| `shadowFit`   | —                         | An `Object3D`, `Box3` or ref: the shadow frustum is fitted to its world bounds, again on every sun move.      |
-| `target`      | a new `Object3D`          | _Construction._ The light's target.                                                                           |
-| `ref`         |                           | The vanilla `SkySun` (`.light`, `.disc`).                                                                     |
+| Prop              | Default                   | Notes                                                                                                                                      |
+| ----------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `intensity`       | `4` (`1` with `physical`) | Requested daytime intensity; with `physical`, a multiplier on the sky-derived illuminance.                                                 |
+| `color`           | white                     | Base colour, multiplied by the sky's `sunColor`.                                                                                           |
+| `physical`        | `false`                   | Intensity and tint from the sky: `intensity × exposure × T(sun)`. See below.                                                               |
+| `horizonFade`     | `true`                    | Fade with the visible fraction of the sun's disc. `false` keeps it on below the horizon (cinematic lighting).                              |
+| `distance`        | `50000`                   | Light distance along the sun ray (m), for the shadow camera.                                                                               |
+| `castShadow`      | `true`                    | Needs `<Canvas renderer={{ shadows: true }}>`.                                                                                             |
+| `shadow`          | see below                 | `{ mapSize, bias, normalBias, radius, camera: { left, right, top, bottom, near, far }, depthRadius }`.                                     |
+| `shadowFit`       | —                         | An `Object3D`, `Box3` or ref: the shadow frustum is fitted to its world bounds and to their shadow on the ground, again on every sun move. |
+| `shadowFitGround` | `0`                       | Ground height (m) the fit extends to along the sun ray. `null` fits the bounds alone.                                                      |
+| `target`          | a new `Object3D`          | _Construction._ The light's target.                                                                                                        |
+| `ref`             |                           | The vanilla `SkySun` (`.light`, `.disc`).                                                                                                  |
 
 Shadow defaults: 2048 px map, bias −0.0001, normal bias 0.05, radius 1, and a
-±50 m frustum from 1 to 200 000 m. `shadow.camera` is ignored while
-`shadowFit` is set.
+frustum ±50 m across whose depth range is the target ±100 m along the sun ray
+(`shadow.depthRadius`), re-centred when the light moves. three's `bias` is in
+normalized depth, so it scales with that range: over 200 m it is 2 cm of world
+space, where the old 1–200 000 m range made it ~20 m and dropped every contact
+shadow. Setting `shadow.camera.near` or `far` turns the re-centring off.
+`shadow.camera` is ignored while `shadowFit` is set.
+
+`shadowFit` fits the frustum to the box's corners in light space, plus each
+corner projected along the sun ray onto the ground at `shadowFitGround`
+(default `0`), so a low sun's long shadows stay inside it. The projection stops
+at a 1° sun, where a shadow is ~57× its caster's height. Receivers other than
+that ground plane (a raised terrace, a wall) must be inside the fitted object.
 
 Fit `shadowFit` to your content group, not the scene: the scene also holds
 the star dome. For light shafts, fit it to the _air_ the shafts should cross.
@@ -100,7 +111,8 @@ placed from the sun and `phase`, or by `direction`. See
 | `distance`            | `50000`    |                                                                                        |
 | `castShadow`          | `false`    |                                                                                        |
 | `shadow`              | 1024 px, … | As `<SkySun>`, with a 1024 px map.                                                     |
-| `shadowFit`           | —          | Re-fitted when the moon moves.                                                         |
+| `shadowFit`           | —          | Re-fitted when the moon moves, extended to the ground as on `<SkySun>`.                |
+| `shadowFitGround`     | `0`        | As `<SkySun>`.                                                                         |
 | `target`              | —          | _Construction._                                                                        |
 | `ref`                 |            | The vanilla `SkyMoon`.                                                                 |
 
@@ -110,19 +122,19 @@ Artistic night (`sky.createMoonlight`): a phase-lit, shadow-casting moon, a
 hemisphere fill and a blue sky-fill grade, faded in over sun elevations −8°
 to 0°. See [Night sky: lighting the night](../guides/night-sky#lighting-the-night).
 
-| Prop                                                                                                                | Default        | Notes                                                                                                                            |
-| ------------------------------------------------------------------------------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `intensity`                                                                                                         | `1`            | Overall light and fill strength.                                                                                                 |
-| `moonIntensity`                                                                                                     | `1.2`          | Directional light at full moon and full night.                                                                                   |
-| `ambientIntensity`                                                                                                  | `0.65`         | Hemisphere fill at full moon.                                                                                                    |
-| `moonlessFloor`                                                                                                     | `0.15`         | Fraction of the fill kept with no visible moon.                                                                                  |
-| `skyBrightness`                                                                                                     | `1`            | Night sky fill.                                                                                                                  |
-| `skyFill`                                                                                                           | `true`         | _Construction._ Install the night grade while mounted (the previous grade returns on unmount). Don't combine with `<Sky grade>`. |
-| `phase`, `direction`, `color`, `distance`, `daylightFade`, `showDisc`, `discAngularDiameter`, `shadow`, `shadowFit` | as `<SkyMoon>` | Applied to its moon.                                                                                                             |
-| `discIntensity`                                                                                                     | `3`            |                                                                                                                                  |
-| `castShadow`                                                                                                        | `true`         |                                                                                                                                  |
-| `discColor`, `target`                                                                                               | —              | _Construction._                                                                                                                  |
-| `ref`                                                                                                               |                | The vanilla `SkyMoonlight` (`.moon`, `.ambient`).                                                                                |
+| Prop                                                                                                                                   | Default        | Notes                                                                                                                            |
+| -------------------------------------------------------------------------------------------------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `intensity`                                                                                                                            | `1`            | Overall light and fill strength.                                                                                                 |
+| `moonIntensity`                                                                                                                        | `1.2`          | Directional light at full moon and full night.                                                                                   |
+| `ambientIntensity`                                                                                                                     | `0.65`         | Hemisphere fill at full moon.                                                                                                    |
+| `moonlessFloor`                                                                                                                        | `0.15`         | Fraction of the fill kept with no visible moon.                                                                                  |
+| `skyBrightness`                                                                                                                        | `1`            | Night sky fill.                                                                                                                  |
+| `skyFill`                                                                                                                              | `true`         | _Construction._ Install the night grade while mounted (the previous grade returns on unmount). Don't combine with `<Sky grade>`. |
+| `phase`, `direction`, `color`, `distance`, `daylightFade`, `showDisc`, `discAngularDiameter`, `shadow`, `shadowFit`, `shadowFitGround` | as `<SkyMoon>` | Applied to its moon.                                                                                                             |
+| `discIntensity`                                                                                                                        | `3`            |                                                                                                                                  |
+| `castShadow`                                                                                                                           | `true`         |                                                                                                                                  |
+| `discColor`, `target`                                                                                                                  | —              | _Construction._                                                                                                                  |
+| `ref`                                                                                                                                  |                | The vanilla `SkyMoonlight` (`.moon`, `.ambient`).                                                                                |
 
 ## SkyAmbient
 
@@ -172,20 +184,21 @@ optionally a mirror, or a planet-sized sphere tangent at y = 0 for
 high-altitude views. `visible` and `receiveShadow` are live; every other prop
 is _construction_.
 
-| Prop                              | Default          | Notes                                                                          |
-| --------------------------------- | ---------------- | ------------------------------------------------------------------------------ |
-| `mode`                            | `'plane'`        | `'plane'` or `'sphere'` (sized from the atmosphere's `bottomRadius`).          |
-| `size`, `segments`                | vanilla defaults | Plane edge length (m) and segments.                                            |
-| `radius`                          | planet radius    | Sphere radius (m).                                                             |
-| `widthSegments`, `heightSegments` | vanilla defaults | Sphere tessellation.                                                           |
-| `color`, `roughness`, `metalness` | vanilla defaults | Built-in material.                                                             |
-| `material`                        | —                | Your own material instead. Compared by identity, never disposed by the ground. |
-| `reflective`                      | `false`          | Mirror floor (plane only).                                                     |
-| `blur`                            | —                | Reflection blur.                                                               |
-| `reflectorOptions`                | —                | Options for three's `reflector()` node. By value.                              |
-| `receiveShadow`                   | `true`           |                                                                                |
-| `visible`                         | `true`           |                                                                                |
-| `ref`                             |                  | The vanilla `SkyGround` (`.mesh`).                                             |
+| Prop                              | Default                    | Notes                                                                                           |
+| --------------------------------- | -------------------------- | ----------------------------------------------------------------------------------------------- |
+| `mode`                            | `'plane'`                  | `'plane'` or `'sphere'` (sized from the atmosphere's `bottomRadius`).                           |
+| `size`                            | 4 × camera `far`, 2–200 km | Plane edge length (m), read from the camera when the ground is built.                           |
+| `segments`                        | `size / 40`, ≤ 256         | Plane segments per side: ~40 m tiles, so a small camera `near` does not make the plane flicker. |
+| `radius`                          | planet radius              | Sphere radius (m).                                                                              |
+| `widthSegments`, `heightSegments` | vanilla defaults           | Sphere tessellation.                                                                            |
+| `color`, `roughness`, `metalness` | vanilla defaults           | Built-in material.                                                                              |
+| `material`                        | —                          | Your own material instead. Compared by identity, never disposed by the ground.                  |
+| `reflective`                      | `false`                    | Mirror floor (plane only).                                                                      |
+| `blur`                            | —                          | Reflection blur.                                                                                |
+| `reflectorOptions`                | —                          | Options for three's `reflector()` node. By value.                                               |
+| `receiveShadow`                   | `true`                     |                                                                                                 |
+| `visible`                         | `true`                     |                                                                                                 |
+| `ref`                             |                            | The vanilla `SkyGround` (`.mesh`).                                                              |
 
 ## GroundedSkybox
 

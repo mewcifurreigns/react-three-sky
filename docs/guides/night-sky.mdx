@@ -186,7 +186,7 @@ With `skyFill` the helper replaces the sky's grade while mounted and restores
 the previous one on unmount, so don't combine it with `<Sky grade>`; pass
 `skyFill={false}` to keep your own grade. Fit `shadowFit` around the
 foreground that needs shadows, not a giant ground or sky mesh; the fit follows
-the moon.
+the moon and reaches down the moon ray to the ground (`shadowFitGround`).
 
 For separate artistic controls, combine the pieces yourself:
 

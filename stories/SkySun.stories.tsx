@@ -6,14 +6,18 @@ import { Sky, SkyGround, SkySun } from 'react-three-sky'
 import { SkyEffects } from 'react-three-sky/effects'
 import { Stage } from './Stage'
 
-type Args = ComponentProps<typeof SkySun> & { timeOfDay: number }
+type Args = ComponentProps<typeof SkySun> & {
+  timeOfDay: number
+  /** Fit the frustum to the props (`shadowFit`). Default `true`. */
+  fit?: boolean
+}
 
-function Scene({ timeOfDay, ...sun }: Args) {
+function Scene({ timeOfDay, fit = true, ...sun }: Args) {
   const group = useRef<Group>(null)
   return (
     <Stage group={group}>
       <Sky timeOfDay={timeOfDay}>
-        <SkySun {...sun} shadowFit={group} />
+        <SkySun {...sun} shadowFit={fit ? group : undefined} />
         <SkyGround size={400} color="#55604a" />
         <SkyEffects />
       </Sky>
@@ -52,3 +56,16 @@ export const LowSun: Story = { args: { timeOfDay: 18.6, shadow: { mapSize: 4096,
 
 /** `horizonFade` dims the light as the disc sets. */
 export const Sunset: Story = { args: { timeOfDay: 19.1 } }
+
+/**
+ * Regression: the default frustum (no `shadowFit`) at midday. Every prop must
+ * cast a contact shadow on the ground; the old 1–200 000 m depth range turned
+ * the bias into ~20 m and dropped them.
+ */
+export const MiddayGroundShadows: Story = { args: { timeOfDay: 12, fit: false } }
+
+/**
+ * Regression: `shadowFit` at a low sun. The long shadows must run out across
+ * the ground in full, not stop at the edge of the props' bounding box.
+ */
+export const LowSunFitted: Story = { args: { timeOfDay: 18.75, fit: true } }

@@ -1,13 +1,14 @@
 import type { SkyMoonlight as SkyMoonlightImpl } from '@pmndrs/sky'
 import { useThree } from '@react-three/fiber'
 import type { Ref } from 'react'
-import { useEffect, useImperativeHandle, useMemo } from 'react'
-import { Box3, Color } from 'three/webgpu'
+import { useCallback, useEffect, useImperativeHandle } from 'react'
+import { Color } from 'three/webgpu'
 import type { ColorRepresentation, Object3D, Vector3 } from 'three/webgpu'
 import { useSkyContext } from '../context.js'
-import { applyShadow, resolveFitBox, SHADOW_CAMERA_DEFAULTS } from '../internal/shadow.js'
-import type { ShadowSettings } from '../internal/shadow.js'
+import { SHADOW_CAMERA_DEFAULTS } from '../internal/shadow.js'
+import type { ShadowDefaults, ShadowSettings } from '../internal/shadow.js'
 import { useApply, useOwned } from '../internal/useOwned.js'
+import { useShadowFrustum } from '../internal/useShadowFrustum.js'
 import { useVersion } from '../internal/useVersion.js'
 import type { ShadowFitTarget } from '../types.js'
 import type { CelestialDirection } from './SkyMoon.js'
@@ -51,14 +52,27 @@ export interface SkyMoonlightProps {
   discColor?: ColorRepresentation | Vector3
   /** Default `true`. */
   castShadow?: boolean
-  /** Defaults: 1024 px, bias −0.0001, normal bias 0.05, radius 1, ±50 m. */
+  /**
+   * Defaults: 1024 px, bias −0.0001, normal bias 0.05, radius 1, ±50 m across
+   * and ±100 m deep around the target (`shadow.depthRadius`).
+   */
   shadow?: ShadowSettings
-  /** Fit the moon's shadow frustum to this object, box or ref (kept fitted as the moon moves). */
+  /**
+   * Fit the moon's shadow frustum to this object, box or ref (kept fitted as
+   * the moon moves). It should hold the casters; the ground they shadow is
+   * covered by `shadowFitGround`, other receivers must be inside it.
+   */
   shadowFit?: ShadowFitTarget
+  /**
+   * Height (m) of the ground that `shadowFit` shadows land on: the fit is
+   * extended along the light ray down to it. `null` fits the casters alone.
+   * Default `0`.
+   */
+  shadowFitGround?: number | null
   ref?: Ref<SkyMoonlightImpl>
 }
 
-const MOON_SHADOW_DEFAULTS = {
+const MOON_SHADOW_DEFAULTS: ShadowDefaults = {
   mapSize: 1024,
   bias: -0.0001,
   normalBias: 0.05,
@@ -90,6 +104,7 @@ export function SkyMoonlight({
   castShadow = true,
   shadow,
   shadowFit,
+  shadowFitGround,
   ref,
 }: SkyMoonlightProps) {
   const { sky } = useSkyContext('<SkyMoonlight>')
@@ -131,8 +146,6 @@ export function SkyMoonlight({
   useImperativeHandle(ref, () => moonlight as SkyMoonlightImpl, [moonlight])
 
   const directionV = useVersion(direction)
-  const shadowV = useVersion(shadow)
-  const fitBox = useMemo(() => new Box3(), [])
 
   useApply(moonlight, (m) => m.setIntensity(intensity), [intensity])
   useApply(moonlight, (m) => m.setMoonIntensity(moonIntensity), [moonIntensity])
@@ -155,14 +168,22 @@ export function SkyMoonlight({
   useApply(moonlight, (m) => m.moon.setDiscIntensity(discIntensity), [discIntensity])
   useApply(moonlight, (m) => m.moon.setDiscAngularDiameter(discAngularDiameter), [discAngularDiameter])
   useApply(moonlight, (m) => (m.moon.castShadow = castShadow), [castShadow])
-  useApply(moonlight, (m) => applyShadow(m.moon.light, shadow ?? {}, MOON_SHADOW_DEFAULTS), [shadowV])
 
-  // SkyMoonlight keeps a fitted box and re-fits it on every sync.
-  useEffect(() => {
-    if (!moonlight || !shadowFit) return
-    const box = resolveFitBox(shadowFit, fitBox)
-    if (box && !box.isEmpty()) moonlight.fitShadowToBox(box)
-  }, [moonlight, shadowFit, shadowV, fitBox])
+  // Fitted here rather than with the vanilla `fitShadowToBox`, which would
+  // re-apply its own (unextended) fit on every sync.
+  const subscribe = useCallback(
+    (fn: () => void) => (moonlight ? moonlight.moon.addChangeListener(fn) : () => {}),
+    [moonlight],
+  )
+  useShadowFrustum(moonlight?.moon.light ?? null, {
+    shadow,
+    shadowFit,
+    shadowFitGround,
+    defaults: MOON_SHADOW_DEFAULTS,
+    subscribe,
+    deps: [],
+    invalidate,
+  })
 
   useEffect(() => {
     if (moonlight) invalidate()

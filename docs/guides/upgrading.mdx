@@ -39,6 +39,21 @@ inputs (`timeOfDay`, `latitude`, `dayOfYear`) keep their last value so that
 compose bloom, AO or FXAA through `before` / `after` instead of a second
 `useRenderPipeline`.
 
+## Shadow and ground defaults
+
+These `react-three-sky` defaults changed to fix missing shadows and a
+flickering ground; the vanilla `@pmndrs/sky` classes still have the old ones.
+
+| Before                                                                         | Now                                                                                           |
+| ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| Shadow camera `near: 1`, `far: 200000`: the bias was ~20 m, no contact shadows | Depth range the target ±100 m (`shadow.depthRadius`), re-centred as the light moves           |
+| `shadowFit` fitted the casters only, clipping long shadows                     | Also fits their shadow on the ground (`shadowFitGround`, default `0`; `null` for the old fit) |
+| `<SkyGround>` plane 200 km, one quad                                           | 4 × camera `far` (2–200 km), ~40 m tiles (at most 256 per side)                               |
+
+Haze shafts only form inside the shadow frustum, so without `shadowFit` they
+now end ~100 m from the target: set `shadow.depthRadius` or `shadow.camera` for
+longer ones. To get the old ground back, pass `size={200000} segments={1}`.
+
 ## R3F v10 notes
 
 - `useRenderPipeline` moved from `@react-three/fiber/webgpu` to

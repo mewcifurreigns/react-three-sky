@@ -1,14 +1,14 @@
 import type { SkySun as SkySunImpl } from '@pmndrs/sky'
 import { useThree } from '@react-three/fiber'
 import type { Ref } from 'react'
-import { useEffect, useImperativeHandle, useMemo } from 'react'
-import { Box3, Color } from 'three/webgpu'
+import { useCallback, useEffect, useImperativeHandle } from 'react'
+import { Color } from 'three/webgpu'
 import type { ColorRepresentation, Object3D } from 'three/webgpu'
 import { bakerOf, useSkyContext } from '../context.js'
-import { applyShadow, resolveFitBox, SHADOW_CAMERA_DEFAULTS } from '../internal/shadow.js'
-import type { ShadowSettings } from '../internal/shadow.js'
+import { SHADOW_CAMERA_DEFAULTS } from '../internal/shadow.js'
+import type { ShadowDefaults, ShadowSettings } from '../internal/shadow.js'
 import { useApply, useOwned } from '../internal/useOwned.js'
-import { useVersion } from '../internal/useVersion.js'
+import { useShadowFrustum } from '../internal/useShadowFrustum.js'
 import type { ShadowFitTarget } from '../types.js'
 
 export interface SkySunProps {
@@ -29,18 +29,28 @@ export interface SkySunProps {
   target?: Object3D
   /** Default `true`. */
   castShadow?: boolean
-  /** Shadow map and frustum. Defaults: 2048 px, bias −0.0001, normal bias 0.05, radius 1, ±50 m. */
+  /**
+   * Shadow map and frustum. Defaults: 2048 px, bias −0.0001, normal bias 0.05,
+   * radius 1, ±50 m across and ±100 m deep around the target (`shadow.depthRadius`).
+   */
   shadow?: ShadowSettings
   /**
    * Fit the shadow frustum to this object (its world bounds), box or ref,
-   * re-fitted on every sun move. Leave out to use `shadow.camera`.
+   * re-fitted on every sun move. Leave out to use `shadow.camera`. The fit is
+   * extended along the sun ray down to `shadowFitGround`, so shadows cast onto
+   * the ground beside it are kept; any other receivers must be inside it.
    */
   shadowFit?: ShadowFitTarget
+  /**
+   * Height (m) of the ground that `shadowFit` shadows land on. `null` fits the
+   * casters alone. Default `0`.
+   */
+  shadowFitGround?: number | null
   /** Receives the vanilla `SkySun` (light in `.light`, disc in `.disc`). */
   ref?: Ref<SkySunImpl>
 }
 
-const SUN_SHADOW_DEFAULTS = {
+const SUN_SHADOW_DEFAULTS: ShadowDefaults = {
   mapSize: 2048,
   bias: -0.0001,
   normalBias: 0.05,
@@ -63,6 +73,7 @@ export function SkySun({
   castShadow = true,
   shadow,
   shadowFit,
+  shadowFitGround,
   ref,
 }: SkySunProps) {
   const { sky, suns } = useSkyContext('<SkySun>')
@@ -111,28 +122,17 @@ export function SkySun({
     [castShadow],
   )
 
-  const shadowV = useVersion(shadow)
-  const fitBox = useMemo(() => new Box3(), [])
-  useApply(
-    sun,
-    (s) => {
-      applyShadow(s.light, shadow ?? {}, SUN_SHADOW_DEFAULTS)
-      invalidate()
-    },
-    [shadowV],
-  )
-
-  // The fit is measured in the light's frame, so it is redone on every sun move.
-  useEffect(() => {
-    if (!sun || !shadowFit) return
-    const fit = () => {
-      const box = resolveFitBox(shadowFit, fitBox)
-      if (box && !box.isEmpty()) sun.fitShadowToBox(box)
-    }
-    fit()
-    // Registered after the sun's own listener, so the light is already placed.
-    return bakerOf(sky).addSunListener(fit)
-  }, [sky, sun, shadowFit, shadowV, fitBox])
+  // Registered after the sun's own listener, so the light is already placed.
+  const subscribe = useCallback((fn: () => void) => bakerOf(sky).addSunListener(fn), [sky])
+  useShadowFrustum(sun?.light ?? null, {
+    shadow,
+    shadowFit,
+    shadowFitGround,
+    defaults: SUN_SHADOW_DEFAULTS,
+    subscribe,
+    deps: [distance],
+    invalidate,
+  })
 
   return null
 }

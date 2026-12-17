@@ -147,24 +147,25 @@ forwards the instance through `ref`. Props marked _construction_ rebuild the hel
 A `DirectionalLight` tracking the sun (`sky.createSun`). With it in the scene, the sun disc rides on
 the light. The most recent `<SkySun>` is the default light for light shafts.
 
-| Prop          | Default                                                  | Notes                                                                                                                                                   |
-| ------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `intensity`   | `4` (`1` when `physical`)                                | Requested daytime intensity, or a multiplier when `physical`.                                                                                           |
-| `color`       | white                                                    | Multiplied by the sky's `sunColor`.                                                                                                                     |
-| `physical`    | `false`                                                  | Intensity and tint from the sky: `exposure × T(sun)`.                                                                                                   |
-| `horizonFade` | `true`                                                   | Fade out as the disc sets.                                                                                                                              |
-| `distance`    | `50000`                                                  |                                                                                                                                                         |
-| `castShadow`  | `true`                                                   |                                                                                                                                                         |
-| `shadow`      | 2048 px, bias −0.0001, normal bias 0.05, radius 1, ±50 m | `{ mapSize, bias, normalBias, radius, camera }`                                                                                                         |
-| `shadowFit`   | —                                                        | `Object3D`, `Box3` or ref: fit the shadow frustum, re-fitted on every sun move. Pass your content group, not the scene (the scene holds the star dome). |
-| `target`      | —                                                        | _construction_                                                                                                                                          |
+| Prop              | Default                                                                             | Notes                                                                                                                                                                                                                                                                                                 |
+| ----------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `intensity`       | `4` (`1` when `physical`)                                                           | Requested daytime intensity, or a multiplier when `physical`.                                                                                                                                                                                                                                         |
+| `color`           | white                                                                               | Multiplied by the sky's `sunColor`.                                                                                                                                                                                                                                                                   |
+| `physical`        | `false`                                                                             | Intensity and tint from the sky: `exposure × T(sun)`.                                                                                                                                                                                                                                                 |
+| `horizonFade`     | `true`                                                                              | Fade out as the disc sets.                                                                                                                                                                                                                                                                            |
+| `distance`        | `50000`                                                                             |                                                                                                                                                                                                                                                                                                       |
+| `castShadow`      | `true`                                                                              |                                                                                                                                                                                                                                                                                                       |
+| `shadow`          | 2048 px, bias −0.0001, normal bias 0.05, radius 1, ±50 m across, target ±100 m deep | `{ mapSize, bias, normalBias, radius, camera, depthRadius }`. Without `camera.near`/`far` the depth range is kept centred on the target (`depthRadius`, default 100 m), so the bias stays centimetres.                                                                                                |
+| `shadowFit`       | —                                                                                   | `Object3D`, `Box3` or ref: fit the shadow frustum, re-fitted on every sun move, and extended along the sun ray to the ground so long shadows stay whole. Pass your content group, not the scene (the scene holds the star dome). It should cover the casters and any receivers other than the ground. |
+| `shadowFitGround` | `0`                                                                                 | Height of the ground `shadowFit` extends to; `null` fits the casters alone.                                                                                                                                                                                                                           |
+| `target`          | —                                                                                   | _construction_                                                                                                                                                                                                                                                                                        |
 
 ### `<SkyMoon>`
 
 Moonlight and disc placed from the sun and `phase` (`sky.createMoon`). Props: `intensity` (0.15),
 `color`, `distance`, `phase` (0.5 = full), `phaseLighting`, `daylightFade`, `direction`
 (`{ elevation, azimuth }`: manual placement; without it the moon follows the sun), `showDisc`,
-`discIntensity`, `discAngularDiameter`, `castShadow` (false), `shadow`, `shadowFit`; `discColor` and
+`discIntensity`, `discAngularDiameter`, `castShadow` (false), `shadow`, `shadowFit`, `shadowFitGround` (as on `<SkySun>`); `discColor` and
 `target` are _construction_.
 
 ### `<SkyMoonlight>`
@@ -172,7 +173,7 @@ Moonlight and disc placed from the sun and `phase` (`sky.createMoon`). Props: `i
 Artistic night (`sky.createMoonlight`): phase-lit shadowed moon, hemisphere fill and a blue sky-fill
 grade. Live: `intensity`, `moonIntensity`, `ambientIntensity`, `moonlessFloor`, `skyBrightness`,
 `phase`, `direction`, `color`, `distance`, `daylightFade`, `showDisc`, `discIntensity`,
-`discAngularDiameter`, `castShadow`, `shadow`, `shadowFit`. _Construction_: `skyFill`, `target`,
+`discAngularDiameter`, `castShadow`, `shadow`, `shadowFit`, `shadowFitGround`. _Construction_: `skyFill`, `target`,
 `discColor`. With `skyFill` (default) it installs its grade while mounted, so don't combine it with
 `<Sky grade>`.
 
@@ -194,6 +195,12 @@ buffers in place. Unmounting hides them. `ref` receives the `SkyNight` controlle
 Ground mesh (`sky.createGround`): `mode="plane"` (optionally `reflective` with `blur`) or
 `mode="sphere"` for high-altitude views. `visible` and `receiveShadow` are live; everything else is
 _construction_. A `material` you pass stays yours: it is not disposed with the ground.
+
+The default plane is sized from the camera's `far` when it is built (4 × `far`, clamped to 2–200 km)
+and tessellated into ~40 m tiles (`segments` = `size / 40`, at most 256). One huge untessellated quad
+is clipped against a small `near` with unstable depth, so it flickers through objects just above
+y = 0. Pass `size` to reach further (a bigger plane means bigger tiles past 10 km) and `segments` to
+override the tessellation.
 
 ### `<GroundedSkybox>`
 
